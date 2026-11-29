@@ -2,7 +2,8 @@ use super::*;
 use std::sync::Arc;
 use std::sync::Mutex;
 
-const SEARCH_WINDOW_CLASS: &str = "ResidentTyperSearchWindow";
+const LAB_SEARCH_WINDOW_CLASS: &str = "ResidentTyperLabSearchWindow";
+const STAFF_SEARCH_WINDOW_CLASS: &str = "ResidentTyperStaffSearchWindow";
 pub const ID_SEARCH_PANEL: i32 = 427;
 const ID_SEARCH_INPUT: i32 = 9300;
 const ID_SEARCH_RUN: i32 = 9301;
@@ -12,6 +13,7 @@ const ID_SEARCH_LIST: i32 = 9304;
 const ID_SEARCH_RELOAD: i32 = 9306;
 
 const SEARCH_PANEL_W: i32 = 470;
+const RESULT_ROW_H: i32 = 56;
 const LB_RESETCONTENT: u32 = 0x01A1;
 const LB_SETITEMHEIGHT: u32 = 0x01A8;
 const EN_CHANGE: u16 = 256;
@@ -26,7 +28,6 @@ const INDEX_FILE: &str = "项目检索索引.csv";
 const STAFF_FILE: &str = "人员名单.csv";
 const MODE_LAB: i32 = 0;
 const MODE_STAFF: i32 = 1;
-static SEARCH_MODE: AtomicI32 = AtomicI32::new(MODE_LAB);
 const SEP: char = '\u{1}';
 
 #[derive(Clone, Debug)]
@@ -61,14 +62,30 @@ struct SearchUi {
     title: Hwnd,
 }
 
-static mut SEARCH_UI: SearchUi = SearchUi {
-    hwnd: 0,
-    input: 0,
-    list: 0,
-    status: 0,
-    hint: 0,
-    title: 0,
-};
+impl SearchUi {
+    const fn empty() -> Self {
+        SearchUi {
+            hwnd: 0,
+            input: 0,
+            list: 0,
+            status: 0,
+            hint: 0,
+            title: 0,
+        }
+    }
+}
+
+static mut LAB_UI: SearchUi = SearchUi::empty();
+static mut STAFF_UI: SearchUi = SearchUi::empty();
+static mut SEARCH_CLASSES_READY: bool = false;
+
+unsafe fn ui_for(kind: i32) -> *mut SearchUi {
+    if kind == MODE_STAFF {
+        std::ptr::addr_of_mut!(STAFF_UI)
+    } else {
+        std::ptr::addr_of_mut!(LAB_UI)
+    }
+}
 
 fn trim_bom(value: &str) -> &str {
     value.strip_prefix('\u{feff}').unwrap_or(value)
@@ -98,14 +115,14 @@ pub fn parse_csv_line(line: &str) -> Vec<String> {
     fields
 }
 
-fn index_csv_path() -> PathBuf {
-    let configured = editable_text_path(INDEX_FILE);
+fn data_csv_path(file_name: &str) -> PathBuf {
+    let configured = editable_text_path(file_name);
     if configured.exists() {
         return configured;
     }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            let beside_exe = parent.join(INDEX_FILE);
+            let beside_exe = parent.join(file_name);
             if beside_exe.exists() {
                 return beside_exe;
             }
@@ -114,12 +131,16 @@ fn index_csv_path() -> PathBuf {
     configured
 }
 
+fn index_csv_path() -> PathBuf {
+    data_csv_path(INDEX_FILE)
+}
+
 fn load_from_disk() -> Result<Vec<IndexEntry>, String> {
     let path = index_csv_path();
     let content = fs::read_to_string(&path)
         .map_err(|error| format!("读取索引失败：{}（{}）", error, path.display()))?;
     let mut entries = Vec::new();
-    for (index, line) in content.lines().enumerate() {
+    for (index, line) in trim_bom(&content).lines().enumerate() {
         if index == 0 || line.trim().is_empty() {
             continue;
         }
@@ -153,24 +174,8 @@ pub fn get_entries(force_reload: bool) -> Result<Arc<Vec<IndexEntry>>, String> {
     Ok(cache.as_ref().unwrap().clone())
 }
 
-fn staff_csv_path() -> PathBuf {
-    let configured = editable_text_path(STAFF_FILE);
-    if configured.exists() {
-        return configured;
-    }
-    if let Ok(exe) = std::env::current_exe() {
-        if let Some(parent) = exe.parent() {
-            let beside_exe = parent.join(STAFF_FILE);
-            if beside_exe.exists() {
-                return beside_exe;
-            }
-        }
-    }
-    configured
-}
-
 fn load_staff_from_disk() -> Result<Vec<StaffEntry>, String> {
-    let path = staff_csv_path();
+    let path = data_csv_path(STAFF_FILE);
     let raw = fs::read_to_string(&path)
         .map_err(|error| format!("读取人员名单失败：{}（{}）", error, path.display()))?;
     let mut entries = Vec::new();
@@ -258,7 +263,7 @@ unsafe fn read_edit_text(hwnd: Hwnd) -> String {
     if hwnd == 0 {
         return String::new();
     }
-    let length = SendMessageW(hwnd, WM_GETTEXT, 0, 0);
+    let length = SendMessageW(hwnd, WM_GETTEXTLENGTH, 0, 0);
     let mut buffer = vec![0u16; (length as usize).saturating_add(2).max(2)];
     SendMessageW(
         hwnd,
@@ -278,11 +283,15 @@ unsafe fn set_label_text(hwnd: Hwnd, text: &str) {
     }
 }
 
-pub unsafe fn register_search_class(h_instance: Hinstance) {
-    let class_name = wide(SEARCH_WINDOW_CLASS);
+unsafe fn register_search_class_named(
+    h_instance: Hinstance,
+    class_name: &str,
+    proc: extern "system" fn(Hwnd, u32, Wparam, Lparam) -> Lresult,
+) {
+    let class_name = wide(class_name);
     let wc = WndClassW {
         style: 0,
-        lpfn_wnd_proc: search_window_proc,
+        lpfn_wnd_proc: proc,
         cb_cls_extra: 0,
         cb_wnd_extra: 0,
         h_instance,
@@ -295,64 +304,77 @@ pub unsafe fn register_search_class(h_instance: Hinstance) {
     RegisterClassW(&wc);
 }
 
+pub unsafe fn register_search_class(h_instance: Hinstance) {
+    if SEARCH_CLASSES_READY {
+        return;
+    }
+    register_search_class_named(h_instance, LAB_SEARCH_WINDOW_CLASS, lab_search_window_proc);
+    register_search_class_named(h_instance, STAFF_SEARCH_WINDOW_CLASS, staff_search_window_proc);
+    SEARCH_CLASSES_READY = true;
+}
+
 pub unsafe fn sync_search_panel_position() {
-    if SEARCH_UI.hwnd == 0 || APP.hwnd == 0 {
+    if APP.hwnd == 0 {
         return;
     }
     let mut rect = Rect::default();
     if GetWindowRect(APP.hwnd, &mut rect) == 0 {
         return;
     }
-    SetWindowPos(
-        SEARCH_UI.hwnd,
-        -1,
-        (rect.left - SEARCH_PANEL_W).max(0),
-        rect.top,
-        SEARCH_PANEL_W,
-        rect.bottom - rect.top,
-        0x0010,
-    );
+    for kind in [MODE_LAB, MODE_STAFF] {
+        let ui = &*ui_for(kind);
+        if ui.hwnd == 0 {
+            continue;
+        }
+        SetWindowPos(
+            ui.hwnd,
+            -1,
+            (rect.left - SEARCH_PANEL_W).max(0),
+            rect.top,
+            SEARCH_PANEL_W,
+            rect.bottom - rect.top,
+            0x0010,
+        );
+    }
 }
 
-fn is_staff_mode() -> bool {
-    SEARCH_MODE.load(Ordering::SeqCst) == MODE_STAFF
+pub fn search_panel_visible() -> bool {
+    unsafe {
+        [MODE_LAB, MODE_STAFF].iter().any(|&kind| {
+            let ui = &*ui_for(kind);
+            ui.hwnd != 0 && IsWindowVisible(ui.hwnd) != 0
+        })
+    }
 }
 
 pub unsafe fn show_search_panel() {
-    show_search_panel_with_mode(MODE_LAB);
+    show_panel(MODE_LAB);
 }
 
 pub unsafe fn show_staff_search_panel() {
-    show_search_panel_with_mode(MODE_STAFF);
+    show_panel(MODE_STAFF);
 }
 
-unsafe fn update_panel_caption() {
-    let title = if is_staff_mode() { "人员查询" } else { "项目检索" };
-    let hint = if is_staff_mode() {
-        "输入姓名或工号检索全院人员"
-    } else {
-        "按项目名称 / 拼音 / 代码 / 检验室 / 模板匹配"
-    };
-    if SEARCH_UI.title != 0 {
-        SetWindowTextW(SEARCH_UI.title, wide(title).as_ptr());
+unsafe fn show_panel(kind: i32) {
+    if DOCK_HANDLE_HWND != 0 && IsWindowVisible(DOCK_HANDLE_HWND) != 0 {
+        restore_main_from_dock_handle();
     }
-    if SEARCH_UI.hint != 0 {
-        SetWindowTextW(SEARCH_UI.hint, wide(hint).as_ptr());
-    }
-    if SEARCH_UI.hwnd != 0 {
-        SetWindowTextW(SEARCH_UI.hwnd, wide(title).as_ptr());
-    }
-}
+    let h_instance = GetModuleHandleW(null());
+    register_search_class(h_instance);
+    let other = if kind == MODE_LAB { MODE_STAFF } else { MODE_LAB };
+    hide_panel(other);
 
-unsafe fn show_search_panel_with_mode(mode: i32) {
-    SEARCH_MODE.store(mode, Ordering::SeqCst);
-    if SEARCH_UI.hwnd == 0 {
-        let h_instance = GetModuleHandleW(null());
-        register_search_class(h_instance);
-        let caption = if is_staff_mode() { "人员查询" } else { "项目检索" };
-        let hwnd = CreateWindowExW(
+    let ui = &mut *ui_for(kind);
+    let caption = if kind == MODE_STAFF { "人员查询" } else { "项目检索" };
+    if ui.hwnd == 0 {
+        let class_name = if kind == MODE_STAFF {
+            STAFF_SEARCH_WINDOW_CLASS
+        } else {
+            LAB_SEARCH_WINDOW_CLASS
+        };
+        ui.hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
-            wide(SEARCH_WINDOW_CLASS).as_ptr(),
+            wide(class_name).as_ptr(),
             wide(caption).as_ptr(),
             WS_OVERLAPPEDWINDOW & !0x00010000,
             0,
@@ -364,76 +386,89 @@ unsafe fn show_search_panel_with_mode(mode: i32) {
             h_instance,
             null_mut(),
         );
-        SEARCH_UI.hwnd = hwnd;
-    } else {
-        update_panel_caption();
     }
-    if SEARCH_UI.input != 0 {
-        SetWindowTextW(SEARCH_UI.input, wide("").as_ptr());
+    if ui.input != 0 {
+        SetWindowTextW(ui.input, wide("").as_ptr());
     }
-    if SEARCH_UI.list != 0 {
-        SendMessageW(SEARCH_UI.list, LB_RESETCONTENT, 0, 0);
+    if ui.list != 0 {
+        SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
     }
-    set_status_text(if is_staff_mode() {
-        "输入姓名或工号，空格分隔多个条件。"
-    } else {
-        "输入项目名称关键字，空格分隔多个条件。"
-    });
-    suspend_docking_after_selection();
+    set_panel_status(kind);
+    DOCK_SUSPEND_UNTIL_MS.store(u64::MAX, Ordering::SeqCst);
+    DOCK_HIDE_DEADLINE_MS.store(0, Ordering::SeqCst);
+    DOCK_VISIBLE.store(true, Ordering::SeqCst);
+    DOCK_TARGET_VISIBLE.store(true, Ordering::SeqCst);
+    animate_dock_step(true);
     sync_search_panel_position();
-    ShowWindow(SEARCH_UI.hwnd, SW_SHOW);
-    SetForegroundWindow(SEARCH_UI.hwnd);
-    if SEARCH_UI.input != 0 {
-        SetFocus(SEARCH_UI.input);
+    ShowWindow(ui.hwnd, SW_SHOW);
+    SetForegroundWindow(ui.hwnd);
+    if ui.input != 0 {
+        SetFocus(ui.input);
     }
 }
 
+unsafe fn set_panel_status(kind: i32) {
+    let ui = &*ui_for(kind);
+    set_label_text(
+        ui.status,
+        if kind == MODE_STAFF {
+            "输入姓名或工号，空格分隔多个条件。"
+        } else {
+            "输入项目名称关键字，空格分隔多个条件。"
+        },
+    );
+}
+
 pub unsafe fn refresh_search_theme() {
-    if SEARCH_UI.hwnd != 0 {
-        InvalidateRect(SEARCH_UI.hwnd, null(), 1);
-        ui::redraw_tree(SEARCH_UI.hwnd);
+    for kind in [MODE_LAB, MODE_STAFF] {
+        let ui = &*ui_for(kind);
+        if ui.hwnd != 0 {
+            InvalidateRect(ui.hwnd, null(), 1);
+            ui::redraw_tree(ui.hwnd);
+        }
+    }
+}
+
+unsafe fn hide_panel(kind: i32) {
+    let ui = &*ui_for(kind);
+    if ui.hwnd != 0 {
+        ShowWindow(ui.hwnd, SW_HIDE);
     }
 }
 
 pub unsafe fn hide_search_panel() {
-    if SEARCH_UI.hwnd == 0 {
-        return;
-    }
-    ShowWindow(SEARCH_UI.hwnd, SW_HIDE);
-    if APP.hwnd != 0 {
+    let was_visible = search_panel_visible();
+    hide_panel(MODE_LAB);
+    hide_panel(MODE_STAFF);
+    DOCK_SUSPEND_UNTIL_MS.store(0, Ordering::SeqCst);
+    if was_visible && APP.hwnd != 0 {
         SetForegroundWindow(APP.hwnd);
     }
 }
 
-unsafe fn set_status_text(text: &str) {
-    set_label_text(SEARCH_UI.status, text);
-}
-
-pub unsafe fn run_search(force_reload: bool) {
-    if SEARCH_UI.list == 0 {
+unsafe fn run_search(kind: i32, force_reload: bool) {
+    let ui = &mut *ui_for(kind);
+    if ui.list == 0 {
         return;
     }
-    SendMessageW(SEARCH_UI.list, LB_RESETCONTENT, 0, 0);
-    let query = read_edit_text(SEARCH_UI.input);
+    SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
+    let query = read_edit_text(ui.input);
     if query.trim().is_empty() {
-        set_status_text(if is_staff_mode() {
-            "输入姓名或工号，空格分隔多个条件。"
-        } else {
-            "输入项目名称关键字，空格分隔多个条件。"
-        });
+        set_panel_status(kind);
+        InvalidateRect(ui.list, null(), 1);
         return;
     }
-    if is_staff_mode() {
+    if kind == MODE_STAFF {
         let entries = match get_staff_entries(force_reload) {
             Ok(entries) => entries,
             Err(error) => {
-                set_status_text(&error);
+                set_label_text(ui.status, &error);
                 return;
             }
         };
         let matches = search_staff(&entries, &query);
         if matches.is_empty() {
-            set_status_text("未找到对应人员，试试姓名或工号。");
+            set_label_text(ui.status, "未找到对应人员，试试姓名或工号。");
             return;
         }
         for entry in &matches {
@@ -441,50 +476,44 @@ pub unsafe fn run_search(force_reload: bool) {
                 "{}{}{}{}{}",
                 entry.name, SEP, entry.code, SEP, entry.department
             );
-            SendMessageW(
-                SEARCH_UI.list,
-                LB_ADDSTRING,
-                0,
-                wide(&line).as_ptr() as Lparam,
-            );
+            SendMessageW(ui.list, LB_ADDSTRING, 0, wide(&line).as_ptr() as Lparam);
         }
-        SendMessageW(SEARCH_UI.list, LB_SETCURSEL, 0, 0);
-        set_status_text(&format!("共 {} 人 · 关键字：{}", matches.len(), query.trim()));
-        return;
-    }
-    let entries = match get_entries(force_reload) {
-        Ok(entries) => entries,
-        Err(error) => {
-            set_status_text(&error);
+        SendMessageW(ui.list, LB_SETCURSEL, 0, 0);
+        set_label_text(
+            ui.status,
+            &format!("共 {} 人 · 关键字：{}", matches.len(), query.trim()),
+        );
+    } else {
+        let entries = match get_entries(force_reload) {
+            Ok(entries) => entries,
+            Err(error) => {
+                set_label_text(ui.status, &error);
+                return;
+            }
+        };
+        let matches = search_entries(&entries, &query);
+        if matches.is_empty() {
+            set_label_text(ui.status, "未找到匹配项目，试试减少关键字。");
             return;
         }
-    };
-    let matches = search_entries(&entries, &query);
-    if matches.is_empty() {
-        set_status_text("未找到匹配项目，试试减少关键字。");
-        return;
-    }
-    for entry in &matches {
-        let line = format!(
-            "{}{}{}{}{}{}{}",
-            entry.project, SEP, entry.code, SEP, entry.department, SEP, entry.template
-        );
-        SendMessageW(
-            SEARCH_UI.list,
-            LB_ADDSTRING,
-            0,
-            wide(&line).as_ptr() as Lparam,
+        for entry in &matches {
+            let line = format!(
+                "{}{}{}{}{}{}{}",
+                entry.project, SEP, entry.code, SEP, entry.department, SEP, entry.template
+            );
+            SendMessageW(ui.list, LB_ADDSTRING, 0, wide(&line).as_ptr() as Lparam);
+        }
+        SendMessageW(ui.list, LB_SETCURSEL, 0, 0);
+        set_label_text(
+            ui.status,
+            &format!("共 {} 条结果 · 关键字：{}", matches.len(), query.trim()),
         );
     }
-    SendMessageW(SEARCH_UI.list, LB_SETCURSEL, 0, 0);
-    set_status_text(&format!(
-        "共 {} 条结果 · 关键字：{}",
-        matches.len(),
-        query.trim()
-    ));
+    InvalidateRect(ui.list, null(), 1);
+    UpdateWindow(ui.list);
 }
 
-unsafe fn draw_result_item(item: &DrawItemStruct) {
+unsafe fn draw_result_item(kind: i32, item: &DrawItemStruct) {
     let hdc = item.hdc;
     let rect = item.rc_item;
     let selected = (item.item_state & ODS_SELECTED) != 0;
@@ -515,181 +544,199 @@ unsafe fn draw_result_item(item: &DrawItemStruct) {
     let template = parts.get(3).copied().unwrap_or("");
 
     SetTextColor(hdc, theme_text_color());
-    let primary = if is_staff_mode() {
-        format!("工号：{}  姓名：{}", code, head)
-    } else if code.is_empty() {
-        head.to_string()
+    let (primary, secondary) = if kind == MODE_STAFF {
+        (
+            format!("工号：{}    姓名：{}", code, head),
+            format!("科室：{}", department),
+        )
     } else {
-        format!("{}  [{}]", head, code)
+        let primary = if code.is_empty() {
+            head.to_string()
+        } else {
+            format!("{}  [{}]", head, code)
+        };
+        (primary, format!("检验室：{}    模板：{}", department, template))
     };
-    let mut first = Rect {
+    let mut first_rect = Rect {
         left: rect.left + 12,
-        top: rect.top + 3,
+        top: rect.top + 5,
         right: rect.right - 10,
-        bottom: rect.top + 22,
+        bottom: rect.top + 27,
     };
-    DrawTextW(hdc, wide(&primary).as_ptr(), -1, &mut first, DT_SINGLELINE);
+    DrawTextW(hdc, wide(&primary).as_ptr(), -1, &mut first_rect, DT_SINGLELINE);
 
     SetTextColor(hdc, theme_secondary_text_color());
-    let secondary = if is_staff_mode() {
-        format!("科室：{}", department)
-    } else {
-        format!("检验室：{}    模板：{}", department, template)
-    };
-    let mut second = Rect {
+    let mut second_rect = Rect {
         left: rect.left + 12,
-        top: rect.top + 23,
+        top: rect.top + 29,
         right: rect.right - 10,
-        bottom: rect.top + 43,
+        bottom: rect.top + 51,
     };
-    DrawTextW(hdc, wide(&secondary).as_ptr(), -1, &mut second, DT_SINGLELINE);
+    DrawTextW(
+        hdc,
+        wide(&secondary).as_ptr(),
+        -1,
+        &mut second_rect,
+        DT_SINGLELINE,
+    );
 }
 
-extern "system" fn search_window_proc(
+unsafe fn search_panel_proc(
+    kind: i32,
     hwnd: Hwnd,
     msg: u32,
     w_param: Wparam,
     l_param: Lparam,
 ) -> Lresult {
-    unsafe {
-        match msg {
-            WM_CREATE => {
-                SEARCH_UI.input = edit_box(hwnd, ID_SEARCH_INPUT, 16, 56, 296, 34);
-                apply_font(SEARCH_UI.input, MAIN_FONT);
-                button(hwnd, ID_SEARCH_RUN, "检索", 322, 56, 58, 34);
-                button(hwnd, ID_SEARCH_CLEAR, "清空", 386, 56, 58, 34);
-                button(hwnd, ID_SEARCH_RELOAD, "重载", 16, 100, 58, 26);
-                button(hwnd, ID_SEARCH_CLOSE, "收起", 386, 100, 58, 26);
-                SEARCH_UI.status = note_label(
-                    hwnd,
-                    if is_staff_mode() {
-                        "输入姓名或工号，空格分隔多个条件。"
-                    } else {
-                        "输入项目名称关键字，空格分隔多个条件。"
-                    },
-                    84,
-                    104,
-                    292,
-                    22,
-                );
-                SEARCH_UI.list = CreateWindowExW(
-                    0,
-                    wide("LISTBOX").as_ptr(),
-                    wide("").as_ptr(),
-                    WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_BORDER
-                        | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
-                    16,
-                    134,
-                    428,
-                    400,
-                    hwnd,
-                    ID_SEARCH_LIST as Hmenu,
-                    0,
-                    null_mut(),
-                );
-                SendMessageW(SEARCH_UI.list, LB_SETITEMHEIGHT, 0, 46);
-                apply_font(SEARCH_UI.list, NOTE_FONT);
-                let caption = if is_staff_mode() { "人员查询" } else { "项目检索" };
-                SEARCH_UI.title = label(hwnd, caption, 16, 14, 160, 28, true);
-                apply_font(SEARCH_UI.title, TITLE_FONT);
-                SEARCH_UI.hint = note_label(
-                    hwnd,
-                    if is_staff_mode() {
-                        "输入姓名或工号检索全院人员"
-                    } else {
-                        "按项目名称 / 拼音 / 代码 / 检验室 / 模板匹配"
-                    },
-                    16,
-                    40,
-                    428,
-                    14,
-                );
-                0
-            }
-            WM_COMMAND => {
-                let id = loword(w_param as u32) as i32;
-                let code = hiword(w_param as u32);
-                match id {
-                    ID_SEARCH_CLOSE => hide_search_panel(),
-                    ID_SEARCH_RUN => run_search(false),
-                    ID_SEARCH_CLEAR => {
-                        SetWindowTextW(SEARCH_UI.input, wide("").as_ptr());
-                        run_search(false);
-                        SetFocus(SEARCH_UI.input);
-                    }
-                    ID_SEARCH_RELOAD => {
-                        run_search(true);
-                        set_status_text(if is_staff_mode() {
+    let ui = &mut *ui_for(kind);
+    match msg {
+        WM_CREATE => {
+            ui.input = edit_box(hwnd, ID_SEARCH_INPUT, 16, 56, 296, 34);
+            apply_font(ui.input, MAIN_FONT);
+            button(hwnd, ID_SEARCH_RUN, "检索", 322, 56, 58, 34);
+            button(hwnd, ID_SEARCH_CLEAR, "清空", 386, 56, 58, 34);
+            button(hwnd, ID_SEARCH_RELOAD, "重载", 16, 100, 58, 26);
+            button(hwnd, ID_SEARCH_CLOSE, "收起", 386, 100, 58, 26);
+            ui.status = note_label(hwnd, "", 84, 104, 292, 22);
+            ui.list = CreateWindowExW(
+                0,
+                wide("LISTBOX").as_ptr(),
+                wide("").as_ptr(),
+                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_BORDER
+                    | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
+                16,
+                134,
+                428,
+                400,
+                hwnd,
+                ID_SEARCH_LIST as Hmenu,
+                0,
+                null_mut(),
+            );
+            SendMessageW(ui.list, LB_SETITEMHEIGHT, 0, RESULT_ROW_H as Lparam);
+            apply_font(ui.list, NOTE_FONT);
+            let caption = if kind == MODE_STAFF { "人员查询" } else { "项目检索" };
+            ui.title = label(hwnd, caption, 16, 14, 160, 28, true);
+            apply_font(ui.title, TITLE_FONT);
+            ui.hint = note_label(
+                hwnd,
+                if kind == MODE_STAFF {
+                    "输入姓名或工号检索全院人员"
+                } else {
+                    "按项目名称 / 拼音 / 代码 / 检验室 / 模板匹配"
+                },
+                16,
+                40,
+                428,
+                14,
+            );
+            set_panel_status(kind);
+            0
+        }
+        WM_COMMAND => {
+            let id = loword(w_param as u32) as i32;
+            let code = hiword(w_param as u32);
+            match id {
+                ID_SEARCH_CLOSE => hide_panel(kind),
+                ID_SEARCH_RUN => run_search(kind, false),
+                ID_SEARCH_CLEAR => {
+                    SetWindowTextW(ui.input, wide("").as_ptr());
+                    run_search(kind, false);
+                    SetFocus(ui.input);
+                }
+                ID_SEARCH_RELOAD => {
+                    run_search(kind, true);
+                    set_label_text(
+                        ui.status,
+                        if kind == MODE_STAFF {
                             "人员名单已重新载入。"
                         } else {
                             "索引已重新载入。"
-                        });
-                    }
-                    ID_SEARCH_INPUT if code == EN_CHANGE => run_search(false),
-                    _ => {}
+                        },
+                    );
                 }
-                0
+                ID_SEARCH_INPUT if code == EN_CHANGE => run_search(kind, false),
+                _ => {}
             }
-            WM_KEYDOWN => {
-                if w_param == VK_ESCAPE {
-                    hide_search_panel();
-                    return 0;
-                }
-                if w_param == VK_RETURN {
-                    run_search(false);
-                    return 0;
-                }
-                DefWindowProcW(hwnd, msg, w_param, l_param)
-            }
-            WM_DRAWITEM => {
-                let draw = l_param as *const DrawItemStruct;
-                if !draw.is_null() && (*draw).ctl_id as i32 == ID_SEARCH_LIST {
-                    draw_result_item(&*draw);
-                    return 1;
-                }
-                DefWindowProcW(hwnd, msg, w_param, l_param)
-            }
-            WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
-                apply_control_theme_to_dc(w_param as Hdc);
-                theme_control_brush() as Lresult
-            }
-            WM_CTLCOLORSTATIC => {
-                apply_static_theme_to_dc(w_param as Hdc, l_param as Hwnd);
-                theme_brush() as Lresult
-            }
-            WM_CTLCOLORBTN | WM_CTLCOLORMSGBOX => {
-                apply_theme_to_dc(w_param as Hdc);
-                theme_brush() as Lresult
-            }
-            WM_ERASEBKGND => {
-                let mut rect = Rect::default();
-                GetClientRect(hwnd, &mut rect);
-                FillRect(w_param as Hdc, &rect, theme_brush());
-                1
-            }
-            WM_SIZE => {
-                let height = hiword(l_param as u32) as i32;
-                if SEARCH_UI.list != 0 && height > 160 {
-                    MoveWindow(SEARCH_UI.list, 16, 134, 428, height - 150, 1);
-                }
-                0
-            }
-            WM_CLOSE => {
-                hide_search_panel();
-                0
-            }
-            WM_DESTROY => {
-                SEARCH_UI.hwnd = 0;
-                SEARCH_UI.input = 0;
-                SEARCH_UI.list = 0;
-                SEARCH_UI.status = 0;
-                SEARCH_UI.hint = 0;
-                SEARCH_UI.title = 0;
-                0
-            }
-            _ => DefWindowProcW(hwnd, msg, w_param, l_param),
+            0
         }
+        WM_KEYDOWN => {
+            if w_param == VK_ESCAPE {
+                hide_panel(kind);
+                return 0;
+            }
+            if w_param == VK_RETURN {
+                run_search(kind, false);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, w_param, l_param)
+        }
+        WM_DRAWITEM => {
+            let draw = l_param as *const DrawItemStruct;
+            if !draw.is_null() && (*draw).ctl_id as i32 == ID_SEARCH_LIST {
+                draw_result_item(kind, &*draw);
+                return 1;
+            }
+            DefWindowProcW(hwnd, msg, w_param, l_param)
+        }
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            apply_control_theme_to_dc(w_param as Hdc);
+            theme_control_brush() as Lresult
+        }
+        WM_CTLCOLORSTATIC => {
+            apply_static_theme_to_dc(w_param as Hdc, l_param as Hwnd);
+            theme_brush() as Lresult
+        }
+        WM_CTLCOLORBTN | WM_CTLCOLORMSGBOX => {
+            apply_theme_to_dc(w_param as Hdc);
+            theme_brush() as Lresult
+        }
+        WM_ERASEBKGND => {
+            let mut rect = Rect::default();
+            GetClientRect(hwnd, &mut rect);
+            FillRect(w_param as Hdc, &rect, theme_brush());
+            1
+        }
+        WM_SIZE => {
+            let height = hiword(l_param as u32) as i32;
+            if ui.list != 0 && height > 160 {
+                MoveWindow(ui.list, 16, 134, 428, height - 150, 1);
+            }
+            0
+        }
+        WM_CLOSE => {
+            hide_panel(kind);
+            0
+        }
+        WM_DESTROY => {
+            ui.hwnd = 0;
+            ui.input = 0;
+            ui.list = 0;
+            ui.status = 0;
+            ui.hint = 0;
+            ui.title = 0;
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, w_param, l_param),
     }
+}
+
+extern "system" fn lab_search_window_proc(
+    hwnd: Hwnd,
+    msg: u32,
+    w_param: Wparam,
+    l_param: Lparam,
+) -> Lresult {
+    unsafe { search_panel_proc(MODE_LAB, hwnd, msg, w_param, l_param) }
+}
+
+extern "system" fn staff_search_window_proc(
+    hwnd: Hwnd,
+    msg: u32,
+    w_param: Wparam,
+    l_param: Lparam,
+) -> Lresult {
+    unsafe { search_panel_proc(MODE_STAFF, hwnd, msg, w_param, l_param) }
 }
 
 #[cfg(test)]
@@ -785,8 +832,8 @@ mod tests {
             },
             StaffEntry {
                 code: "Y02482".into(),
-                name: "吴国菊".into(),
-                department: "神经外科".into(),
+                name: "吴国举".into(),
+                department: "普通外科".into(),
             },
         ]
     }

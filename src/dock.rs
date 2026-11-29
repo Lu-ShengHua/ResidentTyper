@@ -35,7 +35,11 @@ pub unsafe fn update_dock_state() {
         return;
     }
     sync_dock_to_current_display();
-    if APP.hwnd == 0 || selection_popup_is_open() {
+    if APP.hwnd == 0 || selection_popup_is_open() || search_panel_visible() {
+        DOCK_HIDE_DEADLINE_MS.store(0, Ordering::SeqCst);
+        DOCK_VISIBLE.store(true, Ordering::SeqCst);
+        DOCK_TARGET_VISIBLE.store(true, Ordering::SeqCst);
+        animate_dock_step(true);
         return;
     }
     if DOCK_HANDLE_HWND != 0 && IsWindowVisible(DOCK_HANDLE_HWND) != 0 {
