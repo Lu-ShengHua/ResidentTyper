@@ -127,6 +127,10 @@ pub fn ensure_editable_text_files() {
         ("短语集.txt", include_str!("../可修改文本/短语集.txt")),
         ("固定文本.txt", include_str!("../可修改文本/固定文本.txt")),
         (
+            "项目检索索引.csv",
+            include_str!("../可修改文本/项目检索索引.csv"),
+        ),
+        (
             "病程模板/director_round.txt",
             include_str!("../可修改文本/病程模板/director_round.txt"),
         ),

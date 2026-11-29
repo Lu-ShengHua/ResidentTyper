@@ -78,19 +78,19 @@ pub fn parse_csv_line(line: &str) -> Vec<String> {
 }
 
 fn index_csv_path() -> PathBuf {
+    let configured = editable_text_path(INDEX_FILE);
+    if configured.exists() {
+        return configured;
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(parent) = exe.parent() {
-            let candidate = parent.join(EDITABLE_TEXT_FOLDER).join(INDEX_FILE);
-            if candidate.exists() {
-                return candidate;
-            }
             let beside_exe = parent.join(INDEX_FILE);
             if beside_exe.exists() {
                 return beside_exe;
             }
         }
     }
-    PathBuf::from(EDITABLE_TEXT_FOLDER).join(INDEX_FILE)
+    configured
 }
 
 fn load_from_disk() -> Result<Vec<IndexEntry>, String> {
