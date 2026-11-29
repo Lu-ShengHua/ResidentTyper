@@ -307,16 +307,16 @@ v1.3.37
 - Clipboard automatic typing now restores the original EMR foreground window through attached input threads without replacing the active child edit control.
 
 v1.3.38
-- Order-system login now invokes the UI Automation Button(50000) named ȷ�� after selecting ɨ��ǩ��.
+- Order-system login now invokes the UI Automation Button(50000) named ȷ�� after selecting ɨ��ǩ��.
 
 v1.3.39 - 2026-09-01
-- ���������һ��ǩ����ť���ͻ���ͨ���̶� RUN_SIGNATURE ָ������ 192.168.1.2:41888 ����ǩ����ݷ�ʽ��
-- ����ҳ����ǩ�������ַ��˿ڣ�������汾���á�
-- Resident Typer ��Ϊ��ʵ���������ٴ��������Զ��رվɴ��ڡ�
+- ���������һ��ǩ����ť���ͻ���ͨ���̶� RUN_SIGNATURE ָ������ 192.168.1.2:41888 ����ǩ����ݷ�ʽ��
+- ����ҳ����ǩ�������ַ��˿ڣ�������汾���á�
+- Resident Typer ��Ϊ��ʵ���������ٴ��������Զ��رվɴ��ڡ�
 
 v1.3.40 - 2026-09-01
-- ����ģʽ����Ӧ��ʾ���ߴ��� DPI �仯���л� 2K/1080p ���Զ����¼����Ҳ�λ�ú�����λ�á�
-- �Ҳ�ͣ�����ڵ�����λ�������ڵ�ǰ��Ļ���ӷ�Χ�ڣ�����ֱ����л����䵽��Ļ�⡣
+- ����ģʽ����Ӧ��ʾ���ߴ��� DPI �仯���л� 2K/1080p ���Զ����¼����Ҳ�λ�ú�����λ�á�
+- �Ҳ�ͣ�����ڵ�����λ�������ڵ�ǰ��Ļ���ӷ�Χ�ڣ�����ֱ����л����䵽��Ļ�⡣
 
 v1.3.41 - 2026-09-02
 - Added a persistent option to request server-side one-click signature after medical/order system launch.
@@ -389,3 +389,9 @@ v1.3.42 - 2026-09-04
 - 设置页增加输入开始延迟（0–60秒，默认3秒），应用于剪贴板逐字输入及模板。
 - 延迟可中止；输入期间焦点变化时停止；防止模板与剪贴板输入交错。
 - 保留原 settings.txt 和可修改文本；v1.5.5 已归档。
+
+[v1.5.6-架构重构] 2026-11-29
+- 将 9554 行的 src/main.rs 按职责拆为 12 个模块，main.rs 精简到 2629 行，仅保留入口、窗口过程、消息路由与全局状态。
+- 模块：settings / text / flows / system / emr / input / controls / pages / tray / dock / selection / theme。
+- 仅机械搬运代码并补齐可见性，未改动函数体与业务时序；20 项单元测试全部通过，release 构建成功。
+- 重构前基线：git 037fa4b（tag v1.5.6-pre-refactor）；完整快照 F:\WorkBuddy_Workspace\项目\resident_typer_v1.5.6_20261129。

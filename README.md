@@ -68,14 +68,29 @@ target\release\resident_typer_demo.exe
 - `{TEMP}` 体温
 - `{CONDITIONS}` 根据复选框生成的病情说明
 
-## 修改 UI
+## 代码结构
 
-主要配置集中在 `src/main.rs` 顶部：
+源码按职责拆成多个模块。`src/main.rs` 只保留入口、窗口过程、消息路由、全局状态与共享类型；业务改动按下表定位：
 
-- `BUTTONS`：按钮名称和模板/内置流程映射
-- 控件 ID：新增按钮或复选框时改这里
-- `render_template`：模板替换和复选框联动逻辑
-- `random_vitals`：生命体征随机范围
+| 文件 | 职责 |
+|---|---|
+| `src/main.rs` | 入口、窗口过程、`handle_command` 路由、按钮表 `BUTTONS`、控件 ID、全局状态与共享类型、单元测试 |
+| `src/settings.rs` | `settings.txt` 读写、配置归一化、注册表自启、错误日志 |
+| `src/text.rs` | 病程模板/短语集/固定文本/疾病占位符加载、日期运算、`render_template`、`random_vitals` |
+| `src/flows.rs` | 模板按钮对应的内置输入流程（首程、查房、术前讨论、诊断证明等） |
+| `src/system.rs` | 病历/医嘱系统启动与登录、远程签名、护理系统、保存医嘱、程序清理 |
+| `src/emr.rs` | 批量创建病程、UIA 控件定位、弹窗确认、日期与上级医师写入 |
+| `src/input.rs` | `SendInput` 原语、键盘钩子、剪贴板逐字输入、临床路径脚本回放、输入焦点恢复、停止机制 |
+| `src/controls.rs` | 控件创建、设置窗口、设置命令处理 |
+| `src/pages.rs` | 页面切换、日期控件、疾病/上级下拉、API 模板行 |
+| `src/tray.rs` | 托盘图标与右键菜单 |
+| `src/dock.rs` | 边缘吸附、自动隐藏、手柄窗口 |
+| `src/selection.rs` | 疾病/上级/病区选择状态与显示 |
+| `src/theme.rs` | 亮暗主题、自绘按钮/复选框、状态栏、底部布局 |
+| `src/ui.rs` | 自绘图标与控件内容绘制 |
+| `src/screenshot.rs` | `Alt+A` 区域截图 |
+
+所有模块在 crate 根统一用 `pub use` 导出，模块内通过 `use super::*` 访问共享状态。新增按钮改 `src/main.rs` 的 `BUTTONS` 与控件 ID，布局改 `src/controls.rs` / `src/ui.rs`，模板文字改 `可修改文本/`，无需重新编译。
 
 ## 使用方式
 
