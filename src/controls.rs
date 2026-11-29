@@ -27,6 +27,7 @@ pub unsafe fn create_controls(hwnd: Hwnd) {
     SendMessageW(APP.logo, STM_SETICON, logo_icon as Wparam, 0);
     APP.header = label(hwnd, "神外小助手", 46, 18, 150, 26, true);
     apply_font(APP.header, TITLE_FONT);
+    button(hwnd, ID_SEARCH_PANEL, "检索", 206, 16, 34, 34);
     APP.dock_toggle = button(hwnd, ID_DOCK_TOGGLE, "吸附", 248, 16, 34, 34);
     APP.theme_toggle = button(hwnd, ID_THEME_TOGGLE, "日间 / 夜间", 290, 16, 34, 34);
     APP.cleanup_button = button(hwnd, ID_CLEANUP_RUNNING_APPS, "清理程序", 248, 810, 34, 30);
@@ -153,7 +154,8 @@ pub unsafe fn button(hwnd: Hwnd, id: i32, text: &str, x: i32, y: i32, w: i32, h:
     ui::interactive(control);
     if matches!(
         id,
-        ID_DOCK_TOGGLE
+        ID_SEARCH_PANEL
+            | ID_DOCK_TOGGLE
             | ID_THEME_TOGGLE
             | ID_CLEANUP_RUNNING_APPS
             | ID_SETTINGS_OPEN_MAIN

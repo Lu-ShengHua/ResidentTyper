@@ -43,6 +43,7 @@ pub unsafe fn minimize_to_tray() {
     SUPERIOR_PANEL_OPEN.store(false, Ordering::SeqCst);
     show_disease_dropdown(false);
     show_superior_panel(false);
+    hide_search_panel();
     if APP.account_popup != 0 {
         ShowWindow(APP.account_popup, SW_HIDE);
     }

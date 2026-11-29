@@ -61,6 +61,8 @@ mod selection;
 pub use selection::*;
 mod theme;
 pub use theme::*;
+mod search;
+pub use search::*;
 
 #[repr(C)]
 #[derive(Default)]
@@ -1143,6 +1145,7 @@ const WM_DESTROY: u32 = 0x0002;
 const WM_CLOSE: u32 = 0x0010;
 const WM_DRAWITEM: u32 = 0x002B;
 const WM_SIZE: u32 = 0x0005;
+const WM_MOVE: u32 = 0x0003;
 const WM_DISPLAYCHANGE: u32 = 0x007E;
 const WM_DPICHANGED: u32 = 0x02E0;
 const WM_TIMER: u32 = 0x0113;
@@ -1560,7 +1563,12 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w_param: Wparam, l_param: Lpar
                     return 0;
                 }
                 layout_footer(hwnd);
+                sync_search_panel_position();
                 0
+            }
+            WM_MOVE => {
+                sync_search_panel_position();
+                DefWindowProcW(hwnd, msg, w_param, l_param)
             }
             WM_DISPLAYCHANGE | WM_DPICHANGED => {
                 if DOCK_ENABLED.load(Ordering::SeqCst) {
@@ -1576,6 +1584,7 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w_param: Wparam, l_param: Lpar
                 DefWindowProcW(hwnd, msg, w_param, l_param)
             }
             WM_DESTROY => {
+                hide_search_panel();
                 save_settings(&read_settings_from_ui());
                 STOP_TYPING.store(true, Ordering::SeqCst);
                 KillTimer(hwnd, TIMER_DOCK);
@@ -1675,6 +1684,10 @@ extern "system" fn settings_window_proc(
 // moved to theme.rs
 unsafe fn handle_command(id: i32) {
     match id {
+        ID_SEARCH_PANEL => {
+            show_search_panel();
+            return;
+        }
         ID_SETTINGS_OPEN_MAIN => {
             show_settings_window();
             return;
