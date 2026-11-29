@@ -525,6 +525,7 @@ pub enum Icon {
     Orders,
     Sign,
     People,
+    Phone,
     Nursing,
     Play,
     Repeat,
@@ -556,6 +557,7 @@ pub fn button_icon(id: i32) -> Option<Icon> {
         ID_SHORTCUT_ORDER_LAUNCH | ID_SHORTCUT_SAVE_ORDER => Icon::Orders,
         ID_SHORTCUT_REMOTE_SIGN => Icon::Sign,
         ID_ACCOUNT_QUERY | ID_SEARCH_PANEL => Icon::People,
+        ID_PHONE_QUERY => Icon::Phone,
         ID_NURSING_LAUNCH => Icon::Nursing,
         ID_SHORTCUT_CLINICAL_CONTINUE => Icon::Repeat,
         ID_DOCK_TOGGLE => Icon::Magnet,
@@ -621,6 +623,24 @@ pub unsafe fn icon(hdc: Hdc, kind: Icon, x: i32, y: i32, size: i32, color: u32) 
                 line(&[(18, 3), (21, 5), (21, 9)]);
                 line(&[(21, 13), (23, 16), (23, 21)]);
             }
+        }
+        Icon::Phone => {
+            line(&[
+                (6, 3),
+                (10, 3),
+                (12, 8),
+                (9, 11),
+                (14, 16),
+                (17, 13),
+                (21, 15),
+                (21, 19),
+                (18, 22),
+                (13, 22),
+                (4, 13),
+                (2, 8),
+                (3, 4),
+                (6, 3),
+            ]);
         }
         Icon::Clipboard | Icon::Orders => {
             line(&[(7, 4), (4, 4), (4, 22), (20, 22), (20, 4), (17, 4)]);
@@ -863,19 +883,28 @@ pub unsafe fn info_controls(hwnd: Hwnd) {
         306,
         64,
     ));
+    register_info_control(button(
+        hwnd,
+        ID_PHONE_QUERY,
+        "院内电话\n科室 / 项目 · 电话号码",
+        18,
+        322,
+        306,
+        64,
+    ));
     register_info_control(note_label(
         hwnd,
-        "点击后从主界面左侧展开查询面板，输入即查。",
+        "点击展开查询面板，再次点击收起。",
         20,
-        330,
+        404,
         306,
         20,
     ));
     register_info_control(note_label(
         hwnd,
-        "面板收起后主界面恢复原状。",
+        "查询面板打开期间主界面不会回缩。",
         20,
-        356,
+        430,
         306,
         20,
     ));

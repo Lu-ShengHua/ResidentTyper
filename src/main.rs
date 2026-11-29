@@ -168,6 +168,7 @@ const ID_ACCOUNT_DIALOG_CLOSE: i32 = 423;
 const ID_SHORTCUT_REMOTE_SIGN: i32 = 424;
 const ID_CLEANUP_RUNNING_APPS: i32 = 425;
 const ID_SCREENSHOT_HOTKEY: i32 = 426;
+const ID_PHONE_QUERY: i32 = 428;
 const ID_HTN: i32 = 301;
 const ID_DM: i32 = 302;
 const ID_FAST_HR: i32 = 303;
@@ -1903,6 +1904,10 @@ unsafe fn handle_command(id: i32) {
             toggle_staff_search_panel();
             return;
         }
+        ID_PHONE_QUERY => {
+            toggle_phone_search_panel();
+            return;
+        }
         ID_ACCOUNT_DIALOG_CLOSE => {
             ShowWindow(APP.account_popup, 0);
             set_status("账号查询已关闭。");
@@ -2588,7 +2593,10 @@ unsafe fn apply_font(hwnd: Hwnd, font: Hfont) {
 // a companion panel; clicking it again closes the panel and removes the
 // emphasis. New panel buttons only need to be added here.
 pub fn is_toggle_button_id(id: i32) -> bool {
-    matches!(id, ID_ACCOUNT_QUERY | ID_SEARCH_PANEL)
+    matches!(
+        id,
+        ID_ACCOUNT_QUERY | ID_SEARCH_PANEL | ID_PHONE_QUERY
+    )
 }
 
 pub unsafe fn register_toggle_button(id: i32, hwnd: Hwnd) {

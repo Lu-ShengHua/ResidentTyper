@@ -135,6 +135,10 @@ pub fn ensure_editable_text_files() {
             include_str!("../可修改文本/人员名单.csv"),
         ),
         (
+            "院内电话.csv",
+            include_str!("../可修改文本/院内电话.csv"),
+        ),
+        (
             "病程模板/director_round.txt",
             include_str!("../可修改文本/病程模板/director_round.txt"),
         ),

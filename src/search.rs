@@ -15,6 +15,7 @@ extern "system" {
 
 const LAB_SEARCH_WINDOW_CLASS: &str = "ResidentTyperLabSearchWindow";
 const STAFF_SEARCH_WINDOW_CLASS: &str = "ResidentTyperStaffSearchWindow";
+const PHONE_SEARCH_WINDOW_CLASS: &str = "ResidentTyperPhoneSearchWindow";
 pub const ID_SEARCH_PANEL: i32 = 427;
 const ID_SEARCH_INPUT: i32 = 9300;
 pub const ID_SEARCH_RUN: i32 = 9301;
@@ -48,13 +49,16 @@ const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
 const DT_END_ELLIPSIS: u32 = 0x00008000;
 const INDEX_FILE: &str = "项目检索索引.csv";
 const STAFF_FILE: &str = "人员名单.csv";
+const PHONE_FILE: &str = "院内电话.csv";
 // Raw data is compiled into the exe. External CSV files only override it when
 // present, so the first search never pays for disk I/O or CSV parsing.
 const BUILTIN_INDEX_CSV: &str = include_str!("../可修改文本/项目检索索引.csv");
 const BUILTIN_STAFF_CSV: &str = include_str!("../可修改文本/人员名单.csv");
+const BUILTIN_PHONE_CSV: &str = include_str!("../可修改文本/院内电话.csv");
 const MAX_RESULTS: usize = 500;
 const MODE_LAB: i32 = 0;
 const MODE_STAFF: i32 = 1;
+const MODE_PHONE: i32 = 2;
 const SEP: char = '\u{1}';
 
 #[derive(Clone, Debug)]
@@ -78,6 +82,28 @@ impl StaffEntry {
 }
 
 static STAFF_CACHE: Mutex<Option<Arc<Vec<StaffEntry>>>> = Mutex::new(None);
+
+#[derive(Clone, Debug)]
+pub struct PhoneEntry {
+    pub category: String,
+    pub name: String,
+    pub phone: String,
+    pub search_key: String,
+}
+
+impl PhoneEntry {
+    fn new(category: String, name: String, phone: String) -> Self {
+        let search_key = format!("{} {} {}", name, phone, category).to_lowercase();
+        PhoneEntry {
+            category,
+            name,
+            phone,
+            search_key,
+        }
+    }
+}
+
+static PHONE_CACHE: Mutex<Option<Arc<Vec<PhoneEntry>>>> = Mutex::new(None);
 
 #[derive(Clone, Debug)]
 pub struct IndexEntry {
@@ -146,13 +172,14 @@ impl SearchUi {
 
 static mut LAB_UI: SearchUi = SearchUi::empty();
 static mut STAFF_UI: SearchUi = SearchUi::empty();
+static mut PHONE_UI: SearchUi = SearchUi::empty();
 static mut SEARCH_CLASSES_READY: bool = false;
 
 unsafe fn ui_for(kind: i32) -> *mut SearchUi {
-    if kind == MODE_STAFF {
-        std::ptr::addr_of_mut!(STAFF_UI)
-    } else {
-        std::ptr::addr_of_mut!(LAB_UI)
+    match kind {
+        MODE_STAFF => std::ptr::addr_of_mut!(STAFF_UI),
+        MODE_PHONE => std::ptr::addr_of_mut!(PHONE_UI),
+        _ => std::ptr::addr_of_mut!(LAB_UI),
     }
 }
 
@@ -296,6 +323,57 @@ pub fn get_staff_entries(force_reload: bool) -> Result<Arc<Vec<StaffEntry>>, Str
     Ok(cache.as_ref().unwrap().clone())
 }
 
+fn parse_phone_csv(content: &str) -> Vec<PhoneEntry> {
+    let mut entries: Vec<PhoneEntry> = Vec::new();
+    for (index, line) in trim_bom(content).lines().enumerate() {
+        if index == 0 || line.trim().is_empty() {
+            continue;
+        }
+        let fields = parse_csv_line(line);
+        if fields.len() < 3 {
+            continue;
+        }
+        let category = fields[0].clone();
+        let name = fields[1].clone();
+        let phone = fields[2].clone();
+        if name.is_empty() || phone.is_empty() {
+            continue;
+        }
+        if entries
+            .iter()
+            .any(|entry| entry.name == name && entry.phone == phone)
+        {
+            continue;
+        }
+        entries.push(PhoneEntry::new(category, name, phone));
+    }
+    entries
+}
+
+fn load_phone(force_reload: bool) -> Result<Vec<PhoneEntry>, String> {
+    if force_reload {
+        let path = data_csv_path(PHONE_FILE);
+        let raw = fs::read_to_string(&path)
+            .map_err(|error| format!("读取院内电话失败：{}（{}）", error, path.display()))?;
+        let entries = parse_phone_csv(&raw);
+        if entries.is_empty() {
+            return Err(format!("院内电话没有数据：{}", path.display()));
+        }
+        return Ok(entries);
+    }
+    Ok(parse_phone_csv(BUILTIN_PHONE_CSV))
+}
+
+pub fn get_phone_entries(force_reload: bool) -> Result<Arc<Vec<PhoneEntry>>, String> {
+    let mut cache = PHONE_CACHE
+        .lock()
+        .map_err(|_| "院内电话缓存访问失败".to_string())?;
+    if force_reload || cache.is_none() {
+        *cache = Some(Arc::new(load_phone(force_reload)?));
+    }
+    Ok(cache.as_ref().unwrap().clone())
+}
+
 fn keywords(query: &str) -> Vec<String> {
     query
         .split_whitespace()
@@ -304,6 +382,17 @@ fn keywords(query: &str) -> Vec<String> {
 }
 
 pub fn search_staff<'a>(entries: &'a [StaffEntry], query: &str) -> Vec<&'a StaffEntry> {
+    let keywords = keywords(query);
+    if keywords.is_empty() {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .filter(|entry| keywords.iter().all(|word| entry.search_key.contains(word)))
+        .collect()
+}
+
+pub fn search_phone<'a>(entries: &'a [PhoneEntry], query: &str) -> Vec<&'a PhoneEntry> {
     let keywords = keywords(query);
     if keywords.is_empty() {
         return Vec::new();
@@ -376,6 +465,7 @@ pub unsafe fn register_search_class(h_instance: Hinstance) {
     }
     register_search_class_named(h_instance, LAB_SEARCH_WINDOW_CLASS, lab_search_window_proc);
     register_search_class_named(h_instance, STAFF_SEARCH_WINDOW_CLASS, staff_search_window_proc);
+    register_search_class_named(h_instance, PHONE_SEARCH_WINDOW_CLASS, phone_search_window_proc);
     SEARCH_CLASSES_READY = true;
 }
 
@@ -387,7 +477,7 @@ pub unsafe fn sync_search_panel_position() {
     if GetWindowRect(APP.hwnd, &mut rect) == 0 {
         return;
     }
-    for kind in [MODE_LAB, MODE_STAFF] {
+    for kind in [MODE_LAB, MODE_STAFF, MODE_PHONE] {
         let ui = &*ui_for(kind);
         if ui.hwnd == 0 {
             continue;
@@ -406,7 +496,7 @@ pub unsafe fn sync_search_panel_position() {
 
 pub fn search_panel_visible() -> bool {
     unsafe {
-        [MODE_LAB, MODE_STAFF].iter().any(|&kind| {
+        [MODE_LAB, MODE_STAFF, MODE_PHONE].iter().any(|&kind| {
             let ui = &*ui_for(kind);
             ui.hwnd != 0 && IsWindowVisible(ui.hwnd) != 0
         })
@@ -421,6 +511,10 @@ pub unsafe fn show_staff_search_panel() {
     show_panel(MODE_STAFF);
 }
 
+pub unsafe fn show_phone_search_panel() {
+    show_panel(MODE_PHONE);
+}
+
 pub unsafe fn toggle_lab_search_panel() {
     toggle_panel(MODE_LAB);
 }
@@ -429,11 +523,15 @@ pub unsafe fn toggle_staff_search_panel() {
     toggle_panel(MODE_STAFF);
 }
 
+pub unsafe fn toggle_phone_search_panel() {
+    toggle_panel(MODE_PHONE);
+}
+
 unsafe fn entry_id_for(kind: i32) -> i32 {
-    if kind == MODE_STAFF {
-        ID_ACCOUNT_QUERY
-    } else {
-        ID_SEARCH_PANEL
+    match kind {
+        MODE_STAFF => ID_ACCOUNT_QUERY,
+        MODE_PHONE => ID_PHONE_QUERY,
+        _ => ID_SEARCH_PANEL,
     }
 }
 
@@ -452,16 +550,23 @@ unsafe fn show_panel(kind: i32) {
     }
     let h_instance = GetModuleHandleW(null());
     register_search_class(h_instance);
-    let other = if kind == MODE_LAB { MODE_STAFF } else { MODE_LAB };
-    hide_panel(other);
+    for other in [MODE_LAB, MODE_STAFF, MODE_PHONE] {
+        if other != kind {
+            hide_panel(other);
+        }
+    }
 
     let ui = &mut *ui_for(kind);
-    let caption = if kind == MODE_STAFF { "人员查询" } else { "项目检索" };
+    let caption = match kind {
+        MODE_STAFF => "人员查询",
+        MODE_PHONE => "院内电话",
+        _ => "项目检索",
+    };
     if ui.hwnd == 0 {
-        let class_name = if kind == MODE_STAFF {
-            STAFF_SEARCH_WINDOW_CLASS
-        } else {
-            LAB_SEARCH_WINDOW_CLASS
+        let class_name = match kind {
+            MODE_STAFF => STAFF_SEARCH_WINDOW_CLASS,
+            MODE_PHONE => PHONE_SEARCH_WINDOW_CLASS,
+            _ => LAB_SEARCH_WINDOW_CLASS,
         };
         ui.hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
@@ -506,7 +611,7 @@ unsafe fn set_panel_status(kind: i32) {
 }
 
 pub unsafe fn refresh_search_theme() {
-    for kind in [MODE_LAB, MODE_STAFF] {
+    for kind in [MODE_LAB, MODE_STAFF, MODE_PHONE] {
         let ui = &*ui_for(kind);
         if ui.hwnd != 0 {
             InvalidateRect(ui.hwnd, null(), 1);
@@ -537,6 +642,7 @@ pub unsafe fn hide_search_panel() {
     let was_visible = search_panel_visible();
     hide_panel(MODE_LAB);
     hide_panel(MODE_STAFF);
+    hide_panel(MODE_PHONE);
     DOCK_SUSPEND_UNTIL_MS.store(0, Ordering::SeqCst);
     if was_visible && APP.hwnd != 0 {
         SetForegroundWindow(APP.hwnd);
@@ -584,6 +690,31 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
             format!("共 {} 人 · 显示前 {} 人", matches.len(), MAX_RESULTS)
         } else {
             format!("共 {} 人", matches.len())
+        };
+    } else if kind == MODE_PHONE {
+        let entries = match get_phone_entries(force_reload) {
+            Ok(entries) => entries,
+            Err(error) => {
+                set_label_text(ui.status, &error);
+                return;
+            }
+        };
+        let matches = search_phone(&entries, &query);
+        if matches.is_empty() {
+            SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
+            set_label_text(ui.status, "未找到电话");
+            return;
+        }
+        for entry in matches.iter().take(MAX_RESULTS) {
+            lines.push(format!(
+                "{}{}{}{}{}",
+                entry.name, SEP, entry.phone, SEP, entry.category
+            ));
+        }
+        summary = if matches.len() > MAX_RESULTS {
+            format!("共 {} 条 · 显示前 {} 条", matches.len(), MAX_RESULTS)
+        } else {
+            format!("共 {} 条", matches.len())
         };
     } else {
         let entries = match get_entries(force_reload) {
@@ -698,6 +829,11 @@ unsafe fn draw_result_item(kind: i32, item: &DrawItemStruct) {
             format!("{}    {}", head, code),
             format!("科室：{}", department),
         )
+    } else if kind == MODE_PHONE {
+        (
+            format!("{}    {}", head, code),
+            format!("分类：{}", department),
+        )
     } else {
         let primary = if code.is_empty() {
             head.to_string()
@@ -791,15 +927,19 @@ unsafe fn search_panel_proc(
             );
             SendMessageW(ui.list, LB_SETITEMHEIGHT, 0, RESULT_ROW_H as Lparam);
             apply_font(ui.list, NOTE_FONT);
-            let caption = if kind == MODE_STAFF { "人员查询" } else { "项目检索" };
+            let caption = match kind {
+                MODE_STAFF => "人员查询",
+                MODE_PHONE => "院内电话",
+                _ => "项目检索",
+            };
             ui.title = label(hwnd, caption, 24, 14, 200, 28, true);
             apply_font(ui.title, TITLE_FONT);
             ui.hint = note_label(
                 hwnd,
-                if kind == MODE_STAFF {
-                    "姓名 / 工号"
-                } else {
-                    "项目 / 拼音 / 代码"
+                match kind {
+                    MODE_STAFF => "姓名 / 工号",
+                    MODE_PHONE => "科室 / 项目 / 号码",
+                    _ => "项目 / 拼音 / 代码",
                 },
                 24,
                 44,
@@ -995,6 +1135,15 @@ extern "system" fn staff_search_window_proc(
     unsafe { search_panel_proc(MODE_STAFF, hwnd, msg, w_param, l_param) }
 }
 
+extern "system" fn phone_search_window_proc(
+    hwnd: Hwnd,
+    msg: u32,
+    w_param: Wparam,
+    l_param: Lparam,
+) -> Lresult {
+    unsafe { search_panel_proc(MODE_PHONE, hwnd, msg, w_param, l_param) }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1118,5 +1267,45 @@ mod tests {
         assert_eq!(search_staff(&staff, "Y00006 姜文").len(), 1);
         assert!(search_staff(&staff, "Y00006 王家惠").is_empty());
         assert!(search_staff(&staff, "   ").is_empty());
+    }
+
+    fn phone_sample() -> Vec<PhoneEntry> {
+        vec![
+            PhoneEntry::new(
+                "值班电话".into(),
+                "神经外科一线".into(),
+                "7467".into(),
+            ),
+            PhoneEntry::new(
+                "值班电话".into(),
+                "神经外科二线".into(),
+                "7151".into(),
+            ),
+            PhoneEntry::new("检查/检验".into(), "CT登记/急诊".into(), "3811/3813".into()),
+        ]
+    }
+
+    #[test]
+    fn phone_search_matches_name_number_and_category() {
+        let phones = phone_sample();
+        assert_eq!(search_phone(&phones, "一线").len(), 1);
+        assert_eq!(search_phone(&phones, "7467").len(), 1);
+        assert_eq!(search_phone(&phones, "神经外科").len(), 2);
+        assert_eq!(search_phone(&phones, "检查 CT").len(), 1);
+        assert!(search_phone(&phones, "不存在").is_empty());
+        assert!(search_phone(&phones, "   ").is_empty());
+    }
+
+    #[test]
+    fn builtin_phone_dataset_parses_without_disk_access() {
+        let phones = parse_phone_csv(BUILTIN_PHONE_CSV);
+        assert!(phones.len() > 60);
+        assert!(phones.iter().all(|entry| !entry.search_key.is_empty()));
+        assert!(phones
+            .iter()
+            .any(|entry| entry.name == "神经外科一线" && entry.phone == "7467"));
+        assert!(phones
+            .iter()
+            .any(|entry| entry.name == "神经外科二线" && entry.phone == "7151"));
     }
 }
