@@ -1,5 +1,5 @@
 神外小助手版本更新记录
-最后更新：2026-08-10
+最后更新：2026-10-14
 
 v1.0.0
 - 建立可直接运行的 Rust + Win32 病程模拟输入工具。
@@ -337,3 +337,55 @@ v1.3.42 - 2026-09-04
 [v1.4.1] 2026-09-04
 - Simplified the 2160p clinical-path script to direct target clicks without recorded mouse-movement trails.
 - Applied the same safe delay processing used by the 1080p clinical-path flow.
+
+[v1.4.2] 2026-09-07
+- Moved preoperative and postoperative batch creation controls from Shortcuts to Medical Record Templates.
+- Removed the redundant daily-record and discharge-material captions.
+- Replaced the Cleanup text button with a compact broom icon.
+
+[v1.4.3] 2026-09-07
+- Replaced the Dock text button with a compact state-aware magnet icon.
+- Replaced the Day/Night text button with a moon/sun icon that follows the current theme.
+
+[v1.4.4] 2026-09-07
+- Routed all visible template text through Unicode keyboard injection so mixed English terms such as MRI bypass Chinese IME composition.
+- Preserved Enter and Tab as functional keys.
+
+[v1.5.0] 2026-09-07
+- Redesigned the template, shortcut and settings layouts with consistent spacing, rounded fields and clear action hierarchy.
+- Replaced application, tray, dock and toolbar artwork with a consistent icon set; added hover feedback and icon tooltips.
+- Added persistent switch states and synchronized light/dark theme redraws.
+- Preserved typing, login, clinical-path and document-creation workflows.
+
+[v1.5.1] 2026-09-08
+- Login jobs now keep the credentials supplied by each click, including requests queued during another login.
+- Replaced existing login field contents before typing and removed launch-queue completion races.
+- Added signature endpoint diagnostics and complete bounded response parsing.
+- Restored the server listener with health checks, a single-instance guard and listener error recovery.
+
+[v1.5.2] 2026-09-10
+- Restored the attending and chief physician selection popup on the Medical Record Templates page after the control layout migration.
+- Added a regression test for superior-selector page visibility.
+
+[v1.5.3] 2026-09-17
+- Expanded finite clinical-path loop counts from 2-10 to 1-99.
+- Invalid values no longer start unlimited mode.
+- Completion and manual-stop messages now include the completed count.
+
+[v1.5.4] 2026-09-20
+- Added independent five-level clinical-path speed controls for 1080p and 2160p.
+- Level 3 preserves the previous timing; adjacent levels change execution speed by 15 percent.
+- Applied the selected speed to script delays, pointer movement, clicks and continuous-mode navigation.
+
+[v1.5.5] 2026-09-24
+- Added an Alt+A region screenshot switch to the Shortcuts page.
+- Region screenshots are always copied to the clipboard for direct pasting.
+- Added clipboard-only, PNG and JPG modes with a configurable save folder.
+- Added multi-monitor-aware screen capture and a native drag-selection overlay.
+
+[v1.5.6] 2026-10-14
+- 修复 Ctrl+Alt+V 剪贴板输入丢失焦点：恢复原窗口和输入控件，保留光标位置；无法恢复时停止。
+- 输入启动移出键盘钩子回调，等待快捷键完全松开。
+- 设置页增加输入开始延迟（0–60秒，默认3秒），应用于剪贴板逐字输入及模板。
+- 延迟可中止；输入期间焦点变化时停止；防止模板与剪贴板输入交错。
+- 保留原 settings.txt 和可修改文本；v1.5.5 已归档。

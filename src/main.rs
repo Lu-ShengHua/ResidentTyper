@@ -15,6 +15,7 @@ use std::ptr::{null, null_mut};
 use std::sync::atomic::{
     AtomicBool, AtomicI32, AtomicIsize, AtomicU32, AtomicU64, AtomicUsize, Ordering,
 };
+use std::sync::Mutex;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use windows::core::{BSTR, PCWSTR, VARIANT};
@@ -34,6 +35,29 @@ use windows::Win32::UI::Accessibility::{
     UIA_ValuePatternId, UIA_WindowControlTypeId,
 };
 
+mod screenshot;
+mod ui;
+
+#[repr(C)]
+#[derive(Default)]
+struct GuiThreadInfo {
+    size: u32,
+    flags: u32,
+    active: isize,
+    focus: isize,
+    capture: isize,
+    menu: isize,
+    move_size: isize,
+    caret: isize,
+    rect: [i32; 4],
+}
+
+#[derive(Clone, Copy)]
+struct TypingTarget {
+    window: isize,
+    focus: isize,
+}
+
 type Hwnd = isize;
 type Hinstance = isize;
 type Hmenu = isize;
@@ -51,8 +75,15 @@ const SELECTION_POPUP_CLASS: &str = "ResidentTyperSelectionPopup";
 const SETTINGS_WINDOW_CLASS: &str = "ResidentTyperSettingsWindow";
 const DOCK_HANDLE_CLASS: &str = "ResidentTyperDockHandle";
 const APP_TITLE: &str = "神外小助手";
-const APP_VERSION: &str = "v1.4.1";
-const APP_UPDATED_AT: &str = "2026-09-04";
+const APP_VERSION: &str = "v1.5.6";
+const APP_UPDATED_AT: &str = "2026-10-14";
+const ID_SETTINGS_TYPING_DELAY: i32 = 9140;
+const WM_START_CLIPBOARD_TYPING: u32 = 0x8040;
+static INPUT_START_DELAY_MS: AtomicU64 = AtomicU64::new(3000);
+static CLIPBOARD_TARGET_FOCUS: AtomicIsize = AtomicIsize::new(0);
+static LAST_INPUT_WINDOW: AtomicIsize = AtomicIsize::new(0);
+static LAST_INPUT_FOCUS: AtomicIsize = AtomicIsize::new(0);
+static TEMPLATE_TYPING_RUNNING: AtomicBool = AtomicBool::new(false);
 const DEFAULT_REMOTE_SIGN_SERVER: &str = "192.168.1.2";
 const DEFAULT_REMOTE_SIGN_PORT: u16 = 41888;
 const STARTUP_VALUE_NAME: &str = "ResidentTyperAssistant";
@@ -61,7 +92,7 @@ const TEMPLATE_TEXT_FOLDER: &str = "病程模板";
 const DISEASE_TEMPLATE_FOLDER: &str = "DiseasePlaceHolder";
 const DEFAULT_WINDOW_X: i32 = 120;
 const DEFAULT_WINDOW_Y: i32 = 80;
-const DEFAULT_WINDOW_W: i32 = 326;
+const DEFAULT_WINDOW_W: i32 = 358;
 const DEFAULT_WINDOW_H: i32 = 890;
 const API_WINDOW_W: i32 = 760;
 const API_WINDOW_H: i32 = 890;
@@ -109,6 +140,7 @@ const ID_POSTOP_BASE_TIME: i32 = 422;
 const ID_ACCOUNT_DIALOG_CLOSE: i32 = 423;
 const ID_SHORTCUT_REMOTE_SIGN: i32 = 424;
 const ID_CLEANUP_RUNNING_APPS: i32 = 425;
+const ID_SCREENSHOT_HOTKEY: i32 = 426;
 const ID_HTN: i32 = 301;
 const ID_DM: i32 = 302;
 const ID_FAST_HR: i32 = 303;
@@ -141,6 +173,35 @@ const ID_SETTINGS_API_MODE: i32 = 9132;
 const ID_SETTINGS_REMOTE_SIGN_SERVER: i32 = 9133;
 const ID_SETTINGS_REMOTE_SIGN_PORT: i32 = 9134;
 const ID_SETTINGS_AUTO_REMOTE_SIGN: i32 = 9135;
+const ID_SETTINGS_SPEED_1080_1: i32 = 9140;
+const ID_SETTINGS_SPEED_1080_2: i32 = 9141;
+const ID_SETTINGS_SPEED_1080_3: i32 = 9142;
+const ID_SETTINGS_SPEED_1080_4: i32 = 9143;
+const ID_SETTINGS_SPEED_1080_5: i32 = 9144;
+const ID_SETTINGS_SPEED_2160_1: i32 = 9145;
+const ID_SETTINGS_SPEED_2160_2: i32 = 9146;
+const ID_SETTINGS_SPEED_2160_3: i32 = 9147;
+const ID_SETTINGS_SPEED_2160_4: i32 = 9148;
+const ID_SETTINGS_SPEED_2160_5: i32 = 9149;
+const ID_SETTINGS_SCREENSHOT_NONE: i32 = 9150;
+const ID_SETTINGS_SCREENSHOT_PNG: i32 = 9151;
+const ID_SETTINGS_SCREENSHOT_JPG: i32 = 9152;
+const ID_SETTINGS_SCREENSHOT_FOLDER: i32 = 9153;
+const ID_SETTINGS_BROWSE_SCREENSHOT_FOLDER: i32 = 9154;
+const SETTINGS_SPEED_1080_IDS: [i32; 5] = [
+    ID_SETTINGS_SPEED_1080_1,
+    ID_SETTINGS_SPEED_1080_2,
+    ID_SETTINGS_SPEED_1080_3,
+    ID_SETTINGS_SPEED_1080_4,
+    ID_SETTINGS_SPEED_1080_5,
+];
+const SETTINGS_SPEED_2160_IDS: [i32; 5] = [
+    ID_SETTINGS_SPEED_2160_1,
+    ID_SETTINGS_SPEED_2160_2,
+    ID_SETTINGS_SPEED_2160_3,
+    ID_SETTINGS_SPEED_2160_4,
+    ID_SETTINGS_SPEED_2160_5,
+];
 const ID_API_PATIENT: i32 = 9201;
 const ID_API_PATIENT_NEW: i32 = 9202;
 const ID_API_PATIENT_ADD: i32 = 9203;
@@ -250,6 +311,7 @@ static ALT_F2_HOTKEY_DOWN: AtomicBool = AtomicBool::new(false);
 static CTRL_DOWN: AtomicBool = AtomicBool::new(false);
 static ALT_DOWN: AtomicBool = AtomicBool::new(false);
 static CLIPBOARD_HOTKEY_DOWN: AtomicBool = AtomicBool::new(false);
+static SCREENSHOT_HOTKEY_DOWN: AtomicBool = AtomicBool::new(false);
 // Keep the window that owned the keyboard focus before Ctrl+Alt+V was consumed.
 // The assistant is topmost, so restoring this window is necessary before typing.
 static CLIPBOARD_TARGET_WINDOW: AtomicIsize = AtomicIsize::new(0);
@@ -261,9 +323,7 @@ static TEMPLATE_PAGE_VISIBLE: AtomicBool = AtomicBool::new(true);
 static API_PAGE_VISIBLE: AtomicBool = AtomicBool::new(false);
 static CHECKBOX_STATES: AtomicU32 = AtomicU32::new(0);
 static DARK_THEME: AtomicBool = AtomicBool::new(false);
-static OPEN_PROGRAM_RUNNING: AtomicBool = AtomicBool::new(false);
-static PENDING_MEDICAL_LAUNCH: AtomicBool = AtomicBool::new(false);
-static PENDING_ORDER_LAUNCH: AtomicBool = AtomicBool::new(false);
+static OPEN_PROGRAM_QUEUE: Mutex<OpenProgramQueue> = Mutex::new(OpenProgramQueue::new());
 static REMOTE_SIGN_RUNNING: AtomicBool = AtomicBool::new(false);
 static CLEANUP_RUNNING: AtomicBool = AtomicBool::new(false);
 static SAVE_ORDER_RUNNING: AtomicBool = AtomicBool::new(false);
@@ -288,6 +348,8 @@ static DOCK_LAST_SCREEN_H: AtomicI32 = AtomicI32::new(0);
 static mut DOCK_HANDLE_HWND: Hwnd = 0;
 static LAUNCH_RESOLUTION_PROFILE: AtomicUsize = AtomicUsize::new(0);
 static CLINICAL_PATH_RESOLUTION_PROFILE: AtomicUsize = AtomicUsize::new(0);
+static CLINICAL_PATH_SPEED_1080: AtomicUsize = AtomicUsize::new(3);
+static CLINICAL_PATH_SPEED_2160: AtomicUsize = AtomicUsize::new(3);
 static SETTINGS_API_MODE_CHECKED: AtomicBool = AtomicBool::new(false);
 static API_DOC_GENERATED_MASK: AtomicU32 = AtomicU32::new(0);
 static API_CONTEXT_DOC_INDEX: AtomicI32 = AtomicI32::new(-1);
@@ -343,6 +405,7 @@ static mut APP: AppState = AppState {
     save_order_hotkey: 0,
     startup_check: 0,
     clipboard_auto: 0,
+    screenshot_hotkey: 0,
     ward_building: 0,
     ward_floor: 0,
     api_patient: 0,
@@ -369,12 +432,19 @@ struct SettingsDialogState {
     remote_sign_port: Hwnd,
     auto_remote_sign: Hwnd,
     dock_hide_delay: Hwnd,
+    typing_delay: Hwnd,
     clinical_res_1080: Hwnd,
     clinical_res_2160: Hwnd,
+    clinical_speed_1080: [Hwnd; 5],
+    clinical_speed_2160: [Hwnd; 5],
     launch_alt_f4: Hwnd,
     launch_alt_f4_no: Hwnd,
     startup_check: Hwnd,
     api_mode: Hwnd,
+    screenshot_none: Hwnd,
+    screenshot_png: Hwnd,
+    screenshot_jpg: Hwnd,
+    screenshot_folder: Hwnd,
 }
 
 static mut SETTINGS_DIALOG: SettingsDialogState = SettingsDialogState {
@@ -386,12 +456,19 @@ static mut SETTINGS_DIALOG: SettingsDialogState = SettingsDialogState {
     remote_sign_port: 0,
     auto_remote_sign: 0,
     dock_hide_delay: 0,
+    typing_delay: 0,
     clinical_res_1080: 0,
     clinical_res_2160: 0,
+    clinical_speed_1080: [0; 5],
+    clinical_speed_2160: [0; 5],
     launch_alt_f4: 0,
     launch_alt_f4_no: 0,
     startup_check: 0,
     api_mode: 0,
+    screenshot_none: 0,
+    screenshot_png: 0,
+    screenshot_jpg: 0,
+    screenshot_folder: 0,
 };
 
 #[derive(Clone, Copy)]
@@ -449,6 +526,7 @@ struct AppState {
     save_order_hotkey: Hwnd,
     startup_check: Hwnd,
     clipboard_auto: Hwnd,
+    screenshot_hotkey: Hwnd,
     ward_building: Hwnd,
     ward_floor: Hwnd,
     api_patient: Hwnd,
@@ -501,6 +579,9 @@ struct Settings {
     attending_superior: String,
     chief_superior: String,
     clipboard_auto: bool,
+    screenshot_enabled: bool,
+    screenshot_save_format: String,
+    screenshot_save_folder: String,
     save_order_hotkey: bool,
     postop_base_time: String,
     ward_building_index: usize,
@@ -512,8 +593,11 @@ struct Settings {
     remote_sign_port: u16,
     auto_remote_sign: bool,
     dock_hide_delay_ms: u64,
+    input_start_delay_ms: u64,
     launch_resolution_profile: usize,
     clinical_path_resolution_profile: usize,
+    clinical_path_speed_1080: usize,
+    clinical_path_speed_2160: usize,
     launch_alt_f4: bool,
     api_mode_enabled: bool,
     deepseek_api_key: String,
@@ -835,6 +919,18 @@ struct OpenFileNameW {
     flags_ex: u32,
 }
 
+#[repr(C)]
+struct BrowseInfoW {
+    hwnd_owner: Hwnd,
+    pidl_root: isize,
+    psz_display_name: *mut u16,
+    lpsz_title: *const u16,
+    flags: u32,
+    callback: *mut std::ffi::c_void,
+    l_param: Lparam,
+    image: i32,
+}
+
 #[link(name = "user32")]
 extern "system" {
     fn AppendMenuW(menu: Hmenu, flags: u32, item: usize, text: *const u16) -> i32;
@@ -867,6 +963,8 @@ extern "system" {
     fn GetClientRect(hwnd: Hwnd, lp_rect: *mut Rect) -> i32;
     fn GetCursorPos(lp_point: *mut Point) -> i32;
     fn GetForegroundWindow() -> Hwnd;
+    fn GetGUIThreadInfo(thread: u32, info: *mut GuiThreadInfo) -> i32;
+    fn GetAsyncKeyState(key: i32) -> i16;
     fn GetSystemMetrics(n_index: i32) -> i32;
     fn GetWindowRect(hwnd: Hwnd, lp_rect: *mut Rect) -> i32;
     fn GetWindowLongPtrW(hwnd: Hwnd, index: i32) -> isize;
@@ -942,13 +1040,20 @@ extern "system" {
 #[link(name = "shell32")]
 extern "system" {
     fn Shell_NotifyIconW(message: u32, data: *mut NotifyIconDataW) -> i32;
+    fn SHBrowseForFolderW(info: *mut BrowseInfoW) -> isize;
+    fn SHGetPathFromIDListW(item: isize, path: *mut u16) -> i32;
 }
 
 #[link(name = "kernel32")]
 extern "system" {
     fn GetCurrentThreadId() -> u32;
-    fn GlobalLock(memory: isize) -> *const u16;
+    fn GlobalLock(memory: isize) -> *mut std::ffi::c_void;
     fn GlobalUnlock(memory: isize) -> i32;
+}
+
+#[link(name = "ole32")]
+extern "system" {
+    fn CoTaskMemFree(memory: *mut std::ffi::c_void);
 }
 
 #[link(name = "comctl32")]
@@ -990,6 +1095,7 @@ extern "system" {
         lprc: *mut Rect,
         format: u32,
     ) -> i32;
+    fn Ellipse(hdc: Hdc, left: i32, top: i32, right: i32, bottom: i32) -> i32;
     fn FillRect(hdc: Hdc, lprc: *const Rect, hbr: Hbrush) -> i32;
     fn GetStockObject(i: i32) -> isize;
     fn LineTo(hdc: Hdc, x: i32, y: i32) -> i32;
@@ -1072,6 +1178,7 @@ const WM_LBUTTONDOWN: u32 = 0x0201;
 const WM_MOUSEMOVE: u32 = 0x0200;
 const WM_RBUTTONUP: u32 = 0x0205;
 const WM_TRAY_ICON: u32 = 0x8001;
+const WM_SCREENSHOT_START: u32 = 0x8002;
 const WM_GETTEXT: u32 = 0x000D;
 const WM_GETTEXTLENGTH: u32 = 0x000E;
 const WM_ERASEBKGND: u32 = 0x0014;
@@ -1122,6 +1229,7 @@ const VK_LMENU: u32 = 0xA4;
 const VK_CONTROL: u32 = 0x11;
 const VK_MENU: u32 = 0x12;
 const VK_V: u32 = 0x56;
+const VK_A: u32 = 0x41;
 const VK_INSERT: u32 = 0x2D;
 const VK_F1: u32 = 0x70;
 const VK_F2: u32 = 0x71;
@@ -1191,6 +1299,8 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 const OFN_FILEMUSTEXIST: u32 = 0x00001000;
 const OFN_PATHMUSTEXIST: u32 = 0x00000800;
 const OFN_NOCHANGEDIR: u32 = 0x00000008;
+const BIF_RETURNONLYFSDIRS: u32 = 0x00000001;
+const BIF_NEWDIALOGSTYLE: u32 = 0x00000040;
 
 fn main() {
     if std::env::args().any(|arg| arg == "--init-disease-templates") {
@@ -1228,7 +1338,7 @@ fn main() {
             WS_EX_TOPMOST | WS_EX_APPWINDOW,
             class_name.as_ptr(),
             wide(APP_TITLE).as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+            WS_OVERLAPPEDWINDOW | WS_VISIBLE | 0x02000000,
             DEFAULT_WINDOW_X,
             DEFAULT_WINDOW_Y,
             DEFAULT_WINDOW_W,
@@ -1320,18 +1430,19 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w_param: Wparam, l_param: Lpar
                 SendMessageW(hwnd, WM_SETICON, ICON_BIG, icon_big);
                 SendMessageW(hwnd, WM_SETICON, ICON_SMALL, icon_small);
                 MAIN_FONT = create_font(15, FW_NORMAL);
-                TITLE_FONT = create_font(20, FW_SEMIBOLD);
-                BUTTON_FONT = create_font(15, FW_SEMIBOLD);
+                TITLE_FONT = create_font(19, FW_SEMIBOLD);
+                BUTTON_FONT = create_font(14, FW_NORMAL);
                 NOTE_FONT = create_font(12, FW_NORMAL);
-                DAY_BRUSH = CreateSolidBrush(rgb(242, 242, 247));
-                NIGHT_BRUSH = CreateSolidBrush(rgb(28, 28, 30));
-                DAY_CONTROL_BRUSH = CreateSolidBrush(rgb(246, 249, 253));
-                NIGHT_CONTROL_BRUSH = CreateSolidBrush(rgb(38, 40, 44));
-                DAY_POPUP_BRUSH = CreateSolidBrush(rgb(242, 248, 255));
-                NIGHT_POPUP_BRUSH = CreateSolidBrush(rgb(32, 43, 56));
+                DAY_BRUSH = CreateSolidBrush(rgb(246, 248, 250));
+                NIGHT_BRUSH = CreateSolidBrush(rgb(27, 30, 34));
+                DAY_CONTROL_BRUSH = CreateSolidBrush(rgb(237, 242, 247));
+                NIGHT_CONTROL_BRUSH = CreateSolidBrush(rgb(45, 50, 56));
+                DAY_POPUP_BRUSH = CreateSolidBrush(rgb(250, 252, 255));
+                NIGHT_POPUP_BRUSH = CreateSolidBrush(rgb(35, 39, 44));
                 register_selection_popup_class(h_instance);
                 register_settings_window_class(h_instance);
                 register_dock_handle_class(h_instance);
+                screenshot::register_class(h_instance);
                 ensure_editable_text_files();
                 create_controls(hwnd);
                 set_taskbar_visible(TASKBAR_VISIBLE.load(Ordering::SeqCst), false);
@@ -1349,6 +1460,14 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w_param: Wparam, l_param: Lpar
                     set_status("请把光标放在书写病程的第一个字之前。右Ctrl+右Alt可停止。");
                 }
                 0
+            }
+            WM_START_CLIPBOARD_TYPING => {
+                start_clipboard_typing_flow();
+                0
+            }
+            0x0006 => {
+                if loword(w_param as u32) != 0 { remember_input_window(l_param); }
+                DefWindowProcW(hwnd, msg, w_param, l_param)
             }
             WM_COMMAND => {
                 let id = loword(w_param as u32) as i32;
@@ -1389,6 +1508,14 @@ extern "system" fn wnd_proc(hwnd: Hwnd, msg: u32, w_param: Wparam, l_param: Lpar
                 } else if event == WM_RBUTTONUP || event == WM_CONTEXTMENU {
                     show_tray_menu();
                 }
+                0
+            }
+            screenshot::WM_SCREENSHOT_DONE => {
+                handle_screenshot_result();
+                0
+            }
+            WM_SCREENSHOT_START => {
+                start_screenshot_capture();
                 0
             }
             WM_CONTEXTMENU => {
@@ -1547,6 +1674,10 @@ extern "system" fn settings_window_proc(
                 SETTINGS_DIALOG.order_path = 0;
                 SETTINGS_DIALOG.clinical_res_1080 = 0;
                 SETTINGS_DIALOG.clinical_res_2160 = 0;
+                SETTINGS_DIALOG.screenshot_none = 0;
+                SETTINGS_DIALOG.screenshot_png = 0;
+                SETTINGS_DIALOG.screenshot_jpg = 0;
+                SETTINGS_DIALOG.screenshot_folder = 0;
                 0
             }
             _ => DefWindowProcW(hwnd, msg, w_param, l_param),
@@ -1560,8 +1691,8 @@ unsafe fn create_controls(hwnd: Hwnd) {
         wide("STATIC").as_ptr(),
         wide("").as_ptr(),
         WS_CHILD | WS_VISIBLE | SS_ICON,
-        4,
-        16,
+        18,
+        20,
         20,
         20,
         hwnd,
@@ -1578,229 +1709,18 @@ unsafe fn create_controls(hwnd: Hwnd) {
         0,
     );
     SendMessageW(APP.logo, STM_SETICON, logo_icon as Wparam, 0);
-    APP.header = label(hwnd, "神外小助手", 30, 14, 120, 24, true);
+    APP.header = label(hwnd, "神外小助手", 46, 18, 150, 26, true);
     apply_font(APP.header, TITLE_FONT);
-    APP.dock_toggle = button(hwnd, ID_DOCK_TOGGLE, "吸附", 156, 12, 64, 28);
-    APP.theme_toggle = button(hwnd, ID_THEME_TOGGLE, "夜间", 226, 12, 64, 28);
-    APP.cleanup_button = button(hwnd, ID_CLEANUP_RUNNING_APPS, "清理", 202, 780, 48, 24);
-    APP.settings_button = button(hwnd, ID_SETTINGS_OPEN_MAIN, "⚙", 258, 780, 28, 24);
-    APP.tab_templates = tab_button(hwnd, ID_TAB_TEMPLATES, "病程模板", 20, 68, 132, 32, true);
-    APP.tab_shortcuts = tab_button(hwnd, ID_TAB_SHORTCUTS, "快捷键", 152, 68, 132, 32, false);
+    APP.dock_toggle = button(hwnd, ID_DOCK_TOGGLE, "吸附", 248, 16, 34, 34);
+    APP.theme_toggle = button(hwnd, ID_THEME_TOGGLE, "日间 / 夜间", 290, 16, 34, 34);
+    APP.cleanup_button = button(hwnd, ID_CLEANUP_RUNNING_APPS, "清理程序", 248, 810, 34, 30);
+    APP.settings_button = button(hwnd, ID_SETTINGS_OPEN_MAIN, "设置", 290, 810, 34, 30);
+    APP.tab_templates = tab_button(hwnd, ID_TAB_TEMPLATES, "病程模板", 18, 64, 149, 34, true);
+    APP.tab_shortcuts = tab_button(hwnd, ID_TAB_SHORTCUTS, "快捷键", 175, 64, 149, 34, false);
     APP.tab_api = 0;
     APP.divider = label(hwnd, "", 20, 101, 270, 18, false);
 
-    let mut y = 122;
-    register_template_control(button(hwnd, ID_FIRST_COURSE, "首次病程", 20, y, 132, 38));
-    register_template_control(button(hwnd, ID_SENIOR_FIRST, "首次查房", 158, y, 132, 38));
-    y += 48;
-    register_template_control(button(hwnd, ID_PREOP_SUMMARY, "术前小结", 20, y, 132, 38));
-    register_template_control(button(
-        hwnd,
-        ID_PREOP_DISCUSSION,
-        "术前讨论",
-        158,
-        y,
-        132,
-        38,
-    ));
-    y += 48;
-
-    register_template_control(button(hwnd, ID_POST_FIRST, "术后首程", 20, y, 270, 38));
-    y += 44;
-    register_template_control(button(
-        hwnd,
-        ID_POST_SENIOR_FIRST,
-        "术后首次上级查房",
-        20,
-        y,
-        270,
-        38,
-    ));
-    y += 44;
-    register_template_control(button(hwnd, ID_POST_DAILY, "术后日常", 20, y, 270, 38));
-    register_template_control(note_label(hwnd, "日常病程记录模板", 34, y + 39, 230, 18));
-    y += 66;
-
-    register_template_control(note_label(hwnd, "出院材料", 34, y, 230, 18));
-    y += 20;
-    register_template_control(button(hwnd, ID_DISCHARGE_CERT, "诊断证明", 20, y, 132, 38));
-    register_template_control(button(
-        hwnd,
-        ID_DISCHARGE_RECORD,
-        "出院记录",
-        158,
-        y,
-        132,
-        38,
-    ));
-    y += 48;
-
-    APP.disease_toggle = button(hwnd, ID_DISEASE_TOGGLE, "疾病：通用 ▼", 20, y + 8, 270, 32);
-    register_template_control(APP.disease_toggle);
-    APP.disease_popup = selection_popup(hwnd, 276, 436);
-    APP.disease_list = popup_listbox(APP.disease_popup, ID_DISEASE_LIST, 270, 430, &DISEASE_ITEMS);
-    show_disease_dropdown(false);
-    y += 48;
-
-    register_template_control(label(hwnd, "病情选项", 20, y + 8, 260, 24, true));
-    APP.htn = checkbox(hwnd, ID_HTN, "高血压", 20, y + 40, 112, 26);
-    register_template_control(APP.htn);
-    APP.dm = checkbox(hwnd, ID_DM, "糖尿病", 162, y + 40, 112, 26);
-    register_template_control(APP.dm);
-    APP.fast_hr = checkbox(hwnd, ID_FAST_HR, "心率快", 20, y + 72, 112, 26);
-    register_template_control(APP.fast_hr);
-    APP.severe = checkbox(hwnd, ID_SEVERE, "病重", 162, y + 72, 112, 26);
-    register_template_control(APP.severe);
-
-    APP.skip_reminder = checkbox(
-        hwnd,
-        ID_SKIP_REMINDER,
-        "取消切换光标提醒",
-        20,
-        y + 108,
-        200,
-        26,
-    );
-    register_template_control(APP.skip_reminder);
-
-    register_template_control(button(
-        hwnd,
-        ID_STOP,
-        "停止输入  右Ctrl+右Alt",
-        20,
-        y + 144,
-        270,
-        40,
-    ));
-
-    APP.save_order_hotkey = checkbox(
-        hwnd,
-        ID_SHORTCUT_SAVE_ORDER,
-        "医嘱快捷保存 · 已关闭\nInsert",
-        20,
-        120,
-        270,
-        42,
-    );
-    register_shortcut_control(APP.save_order_hotkey);
-    APP.clipboard_auto = checkbox(
-        hwnd,
-        ID_CLIPBOARD_AUTO,
-        "剪贴板自动输入 · 已关闭\nCtrl+Alt+V",
-        20,
-        166,
-        270,
-        42,
-    );
-    register_shortcut_control(APP.clipboard_auto);
-    register_shortcut_control(note_label(hwnd, "一键完成临床路径", 34, 218, 230, 18));
-    register_shortcut_control(button(
-        hwnd,
-        ID_SHORTCUT_VT,
-        "单个\nAlt+F1",
-        20,
-        238,
-        108,
-        44,
-    ));
-    register_shortcut_control(button(
-        hwnd,
-        ID_SHORTCUT_CLINICAL_CONTINUE,
-        "持续\nAlt+F2",
-        136,
-        238,
-        108,
-        44,
-    ));
-    APP.clinical_loop_count = edit_box(hwnd, ID_CLINICAL_LOOP_COUNT, 252, 247, 38, 26);
-    register_shortcut_control(APP.clinical_loop_count);
-    register_shortcut_control(note_label(hwnd, "一键启动", 34, 292, 230, 18));
-    register_shortcut_control(button(
-        hwnd,
-        ID_SHORTCUT_MEDICAL_LAUNCH,
-        "病历系统",
-        20,
-        310,
-        132,
-        36,
-    ));
-    register_shortcut_control(button(
-        hwnd,
-        ID_SHORTCUT_ORDER_LAUNCH,
-        "医嘱系统",
-        158,
-        310,
-        132,
-        36,
-    ));
-    register_shortcut_control(button(
-        hwnd,
-        ID_SHORTCUT_REMOTE_SIGN,
-        "服务端一键签名",
-        20,
-        354,
-        270,
-        34,
-    ));
-    register_shortcut_control(note_label(hwnd, "账号", 34, 402, 60, 18));
-    APP.login_user = edit_box(hwnd, ID_LOGIN_USER, 104, 399, 166, 22);
-    register_shortcut_control(APP.login_user);
-    register_shortcut_control(note_label(hwnd, "密码", 34, 436, 60, 18));
-    APP.login_pass = edit_box(hwnd, ID_LOGIN_PASS, 104, 433, 166, 22);
-    register_shortcut_control(APP.login_pass);
-    register_shortcut_control(button(hwnd, ID_ACCOUNT_QUERY, "账号查询", 20, 468, 132, 36));
-    register_shortcut_control(button(
-        hwnd,
-        ID_NURSING_LAUNCH,
-        "远卓护理",
-        158,
-        468,
-        132,
-        36,
-    ));
-    register_shortcut_control(note_label(hwnd, "病房楼", 34, 514, 60, 18));
-    APP.ward_building = button(hwnd, ID_WARD_BUILDING, "楼栋：C", 88, 508, 86, 30);
-    register_shortcut_control(APP.ward_building);
-    register_shortcut_control(note_label(hwnd, "层数", 184, 514, 42, 18));
-    APP.ward_floor = button(hwnd, ID_WARD_FLOOR, "5楼", 224, 508, 66, 30);
-    register_shortcut_control(APP.ward_floor);
-    register_shortcut_control(button(
-        hwnd,
-        ID_SHORTCUT_CREATE_ALL,
-        "一键创建术前病程",
-        20,
-        550,
-        270,
-        36,
-    ));
-    register_shortcut_control(note_label(hwnd, "入院日期", 34, 595, 66, 18));
-    APP.create_all_base_time = date_picker(hwnd, ID_CREATE_ALL_BASE_TIME, 98, 588, 192, 30);
-    register_shortcut_control(APP.create_all_base_time);
-    APP.attending_superior = button(
-        hwnd,
-        ID_ATTENDING_SUPERIOR,
-        "主治：裴傲 ▼",
-        20,
-        628,
-        132,
-        34,
-    );
-    register_shortcut_control(APP.attending_superior);
-    APP.chief_superior = button(hwnd, ID_CHIEF_SUPERIOR, "主任：裴傲 ▼", 158, 628, 132, 34);
-    register_shortcut_control(APP.chief_superior);
-    register_shortcut_control(button(
-        hwnd,
-        ID_SHORTCUT_CREATE_POSTOP,
-        "一键创建术后病程",
-        20,
-        674,
-        270,
-        36,
-    ));
-    register_shortcut_control(note_label(hwnd, "手术日期", 28, 727, 70, 18));
-    APP.postop_base_time = date_picker(hwnd, ID_POSTOP_BASE_TIME, 98, 720, 192, 30);
-    register_shortcut_control(APP.postop_base_time);
-    APP.startup_check = 0;
+    ui::main_controls(hwnd);
 
     register_api_control(note_label(hwnd, "患者", 24, 122, 42, 18));
     APP.api_patient = edit_box(hwnd, ID_API_PATIENT, 68, 116, 150, 28);
@@ -1914,6 +1834,20 @@ unsafe fn button(hwnd: Hwnd, id: i32, text: &str, x: i32, y: i32, w: i32, h: i32
         null_mut(),
     );
     apply_font(control, BUTTON_FONT);
+    ui::interactive(control);
+    if matches!(
+        id,
+        ID_DOCK_TOGGLE
+            | ID_THEME_TOGGLE
+            | ID_CLEANUP_RUNNING_APPS
+            | ID_SETTINGS_OPEN_MAIN
+            | ID_SETTINGS_BROWSE_MEDICAL
+            | ID_SETTINGS_BROWSE_ORDER
+            | ID_SETTINGS_BROWSE_NURSING
+            | ID_SETTINGS_BROWSE_SCREENSHOT_FOLDER
+    ) {
+        ui::tooltip(hwnd, control, text);
+    }
     control
 }
 
@@ -1943,6 +1877,7 @@ unsafe fn tab_button(
         null_mut(),
     );
     apply_font(control, BUTTON_FONT);
+    ui::interactive(control);
     control
 }
 
@@ -1962,33 +1897,36 @@ unsafe fn checkbox(hwnd: Hwnd, id: i32, text: &str, x: i32, y: i32, w: i32, h: i
         null_mut(),
     );
     apply_font(control, MAIN_FONT);
+    ui::interactive(control);
     control
 }
 
 unsafe fn edit_box(hwnd: Hwnd, id: i32, x: i32, y: i32, w: i32, h: i32) -> Hwnd {
+    ui::field_frame(hwnd, id, x, y, w, h);
     let control = CreateWindowExW(
-        WS_EX_STATICEDGE,
+        0,
         wide("EDIT").as_ptr(),
         wide("").as_ptr(),
         WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_LEFT,
-        x,
-        y,
-        w,
-        h,
+        x + 8,
+        y + (h - 18) / 2,
+        w - 16,
+        18,
         hwnd,
         id as Hmenu,
         0,
         null_mut(),
     );
     apply_font(control, MAIN_FONT);
-    let margins = 7u32 | (7u32 << 16);
-    SendMessageW(
+    SetWindowPos(
         control,
-        EM_SETMARGINS,
-        (EC_LEFTMARGIN | EC_RIGHTMARGIN) as Wparam,
-        margins as Lparam,
+        HWND_TOP,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
     );
-    apply_rounded_region(control, w, h, 10);
     control
 }
 
@@ -2048,137 +1986,12 @@ unsafe fn create_account_query_popup(owner: Hwnd) -> Hwnd {
 }
 
 unsafe fn create_settings_controls(hwnd: Hwnd) {
-    let settings = load_settings();
-    let title = label(hwnd, "设置", 20, 18, 280, 30, true);
-    apply_font(title, TITLE_FONT);
-
-    note_label(hwnd, "病历系统", 22, 58, 72, 22);
-    SETTINGS_DIALOG.medical_path = edit_box(hwnd, ID_SETTINGS_MEDICAL_PATH, 92, 54, 292, 30);
-    SetWindowTextW(
-        SETTINGS_DIALOG.medical_path,
-        wide(&setting_or_default(
-            &settings.medical_system_path,
-            default_medical_system_path(),
-        ))
-        .as_ptr(),
-    );
-    button(hwnd, ID_SETTINGS_BROWSE_MEDICAL, "浏览...", 394, 53, 76, 32);
-
-    note_label(hwnd, "医嘱系统", 22, 100, 72, 22);
-    SETTINGS_DIALOG.order_path = edit_box(hwnd, ID_SETTINGS_ORDER_PATH, 92, 96, 292, 30);
-    SetWindowTextW(
-        SETTINGS_DIALOG.order_path,
-        wide(&setting_or_default(
-            &settings.order_system_path,
-            default_order_system_path(),
-        ))
-        .as_ptr(),
-    );
-    button(hwnd, ID_SETTINGS_BROWSE_ORDER, "浏览...", 394, 95, 76, 32);
-
-    note_label(hwnd, "护理系统启动文件", 22, 144, 100, 22);
-    SETTINGS_DIALOG.nursing_path = edit_box(hwnd, ID_SETTINGS_NURSING_PATH, 92, 140, 292, 30);
-    SetWindowTextW(
-        SETTINGS_DIALOG.nursing_path,
-        wide(&setting_or_default(
-            &settings.nursing_system_path,
-            default_nursing_system_path(),
-        ))
-        .as_ptr(),
-    );
-    button(
-        hwnd,
-        ID_SETTINGS_BROWSE_NURSING,
-        "浏览...",
-        394,
-        139,
-        76,
-        32,
-    );
-
-    note_label(hwnd, "签名服务地址", 22, 184, 100, 22);
-    SETTINGS_DIALOG.remote_sign_server =
-        edit_box(hwnd, ID_SETTINGS_REMOTE_SIGN_SERVER, 122, 180, 190, 30);
-    SetWindowTextW(
-        SETTINGS_DIALOG.remote_sign_server,
-        wide(&configured_remote_sign_server(&settings)).as_ptr(),
-    );
-    note_label(hwnd, "端口", 320, 184, 42, 22);
-    SETTINGS_DIALOG.remote_sign_port =
-        edit_box(hwnd, ID_SETTINGS_REMOTE_SIGN_PORT, 360, 180, 110, 30);
-    SetWindowTextW(
-        SETTINGS_DIALOG.remote_sign_port,
-        wide(&configured_remote_sign_port(&settings).to_string()).as_ptr(),
-    );
-
-    note_label(hwnd, "自动隐藏延迟", 22, 226, 96, 22);
-    SETTINGS_DIALOG.dock_hide_delay = edit_box(hwnd, ID_SETTINGS_DOCK_HIDE_DELAY, 122, 222, 88, 30);
-    SetWindowTextW(
-        SETTINGS_DIALOG.dock_hide_delay,
-        wide(&settings.dock_hide_delay_ms.to_string()).as_ptr(),
-    );
-    note_label(hwnd, "毫秒，0为立即回缩", 218, 227, 150, 22);
-
-    note_label(hwnd, "临床路径分辨率", 22, 274, 112, 22);
-    SETTINGS_DIALOG.clinical_res_1080 =
-        button(hwnd, ID_SETTINGS_RES_1080, "1080p", 140, 270, 96, 30);
-    SETTINGS_DIALOG.clinical_res_2160 =
-        button(hwnd, ID_SETTINGS_RES_2160, "2160p", 246, 270, 96, 30);
-    set_checkbox(
-        ID_SETTINGS_RES_1080,
-        SETTINGS_DIALOG.clinical_res_1080,
-        settings.clinical_path_resolution_profile == 0,
-    );
-    set_checkbox(
-        ID_SETTINGS_RES_2160,
-        SETTINGS_DIALOG.clinical_res_2160,
-        settings.clinical_path_resolution_profile == 1,
-    );
-
-    note_label(hwnd, "EMR注册界面", 22, 318, 96, 22);
-    SETTINGS_DIALOG.launch_alt_f4 = checkbox(hwnd, ID_SETTINGS_ALT_F4, "有", 120, 314, 64, 30);
-    SETTINGS_DIALOG.launch_alt_f4_no =
-        checkbox(hwnd, ID_SETTINGS_ALT_F4_NO, "无", 190, 314, 64, 30);
-    set_checkbox(
-        ID_SETTINGS_ALT_F4,
-        SETTINGS_DIALOG.launch_alt_f4,
-        settings.launch_alt_f4,
-    );
-    set_checkbox(
-        ID_SETTINGS_ALT_F4_NO,
-        SETTINGS_DIALOG.launch_alt_f4_no,
-        !settings.launch_alt_f4,
-    );
-    SETTINGS_DIALOG.startup_check =
-        checkbox(hwnd, ID_STARTUP_CHECK, "开机自启动", 22, 364, 120, 26);
-    set_checkbox(
-        ID_STARTUP_CHECK,
-        SETTINGS_DIALOG.startup_check,
-        is_startup_enabled(),
-    );
-    SETTINGS_DIALOG.auto_remote_sign = checkbox(
-        hwnd,
-        ID_SETTINGS_AUTO_REMOTE_SIGN,
-        "启动病历/医嘱后自动一键签名",
-        158,
-        364,
-        310,
-        26,
-    );
-    set_checkbox(
-        ID_SETTINGS_AUTO_REMOTE_SIGN,
-        SETTINGS_DIALOG.auto_remote_sign,
-        settings.auto_remote_sign,
-    );
-
-    button(hwnd, ID_SETTINGS_SAVE, "保存", 264, 422, 92, 34);
-    button(hwnd, ID_SETTINGS_CANCEL, "取消", 372, 422, 92, 34);
-    set_theme(DARK_THEME.load(Ordering::SeqCst));
+    ui::settings_controls(hwnd);
 }
 
 unsafe fn show_settings_window() {
-    let w = 492;
-    let h = 490;
+    let w = 560;
+    let h = 880;
     if SETTINGS_DIALOG.hwnd != 0 && IsWindow(SETTINGS_DIALOG.hwnd) != 0 {
         refresh_settings_window_values();
         ShowWindow(SETTINGS_DIALOG.hwnd, SW_SHOW);
@@ -2193,11 +2006,13 @@ unsafe fn show_settings_window() {
     } else {
         (120, 120)
     };
+    let screen_h = GetSystemMetrics(SM_CYSCREEN);
+    let y = y.min((screen_h - h - 12).max(12)).max(12);
     let hwnd = CreateWindowExW(
         WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
         wide(SETTINGS_WINDOW_CLASS).as_ptr(),
         wide("神外小助手设置").as_ptr(),
-        WS_OVERLAPPEDWINDOW | WS_VISIBLE,
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE | 0x02000000,
         x.max(20),
         y,
         w,
@@ -2270,6 +2085,9 @@ unsafe fn refresh_settings_window_values() {
             wide(&settings.dock_hide_delay_ms.to_string()).as_ptr(),
         );
     }
+    if SETTINGS_DIALOG.typing_delay != 0 {
+        SetWindowTextW(SETTINGS_DIALOG.typing_delay, wide(&(settings.input_start_delay_ms / 1000).to_string()).as_ptr());
+    }
     set_checkbox(
         ID_SETTINGS_RES_1080,
         SETTINGS_DIALOG.clinical_res_1080,
@@ -2279,6 +2097,18 @@ unsafe fn refresh_settings_window_values() {
         ID_SETTINGS_RES_2160,
         SETTINGS_DIALOG.clinical_res_2160,
         settings.clinical_path_resolution_profile == 1,
+    );
+    let speed_1080_controls = SETTINGS_DIALOG.clinical_speed_1080;
+    let speed_2160_controls = SETTINGS_DIALOG.clinical_speed_2160;
+    set_clinical_speed_buttons(
+        &SETTINGS_SPEED_1080_IDS,
+        &speed_1080_controls,
+        settings.clinical_path_speed_1080,
+    );
+    set_clinical_speed_buttons(
+        &SETTINGS_SPEED_2160_IDS,
+        &speed_2160_controls,
+        settings.clinical_path_speed_2160,
     );
     set_checkbox(
         ID_SETTINGS_ALT_F4,
@@ -2300,6 +2130,17 @@ unsafe fn refresh_settings_window_values() {
         SETTINGS_DIALOG.auto_remote_sign,
         settings.auto_remote_sign,
     );
+    set_screenshot_format_buttons(&settings.screenshot_save_format);
+    if SETTINGS_DIALOG.screenshot_folder != 0 {
+        SetWindowTextW(
+            SETTINGS_DIALOG.screenshot_folder,
+            wide(&setting_or_default(
+                &settings.screenshot_save_folder,
+                &default_screenshot_folder().to_string_lossy(),
+            ))
+            .as_ptr(),
+        );
+    }
 }
 
 unsafe fn handle_settings_command(id: i32) {
@@ -2327,6 +2168,16 @@ unsafe fn handle_settings_command(id: i32) {
                 SETTINGS_DIALOG.clinical_res_2160,
                 true,
             );
+        }
+        _ if clinical_speed_option(id).is_some() => {
+            let (profile, level) = clinical_speed_option(id).unwrap();
+            if profile == 0 {
+                let controls = SETTINGS_DIALOG.clinical_speed_1080;
+                set_clinical_speed_buttons(&SETTINGS_SPEED_1080_IDS, &controls, level);
+            } else {
+                let controls = SETTINGS_DIALOG.clinical_speed_2160;
+                set_clinical_speed_buttons(&SETTINGS_SPEED_2160_IDS, &controls, level);
+            }
         }
         ID_SETTINGS_ALT_F4 => {
             set_checkbox(ID_SETTINGS_ALT_F4, SETTINGS_DIALOG.launch_alt_f4, true);
@@ -2358,6 +2209,14 @@ unsafe fn handle_settings_command(id: i32) {
                 enabled,
             );
         }
+        ID_SETTINGS_SCREENSHOT_NONE | ID_SETTINGS_SCREENSHOT_PNG | ID_SETTINGS_SCREENSHOT_JPG => {
+            let format = match id {
+                ID_SETTINGS_SCREENSHOT_PNG => "png",
+                ID_SETTINGS_SCREENSHOT_JPG => "jpg",
+                _ => "none",
+            };
+            set_screenshot_format_buttons(format);
+        }
         ID_SETTINGS_BROWSE_MEDICAL => {
             if let Some(path) = choose_executable_file(
                 SETTINGS_DIALOG.hwnd,
@@ -2385,7 +2244,19 @@ unsafe fn handle_settings_command(id: i32) {
                 SetWindowTextW(SETTINGS_DIALOG.nursing_path, wide(&path).as_ptr());
             }
         }
+        ID_SETTINGS_BROWSE_SCREENSHOT_FOLDER => {
+            if let Some(path) = choose_folder(SETTINGS_DIALOG.hwnd, "选择截图保存目录") {
+                SetWindowTextW(SETTINGS_DIALOG.screenshot_folder, wide(&path).as_ptr());
+            }
+        }
         ID_SETTINGS_SAVE => {
+            let delay = match parse_input_start_delay(&get_window_text(SETTINGS_DIALOG.typing_delay)) {
+                Ok(value) => value,
+                Err(error) => {
+                    MessageBoxW(SETTINGS_DIALOG.hwnd, wide(error).as_ptr(), wide("输入开始延迟").as_ptr(), MB_OK);
+                    return;
+                }
+            };
             let mut settings = if APP.hwnd != 0 {
                 read_settings_from_ui()
             } else {
@@ -2400,13 +2271,21 @@ unsafe fn handle_settings_command(id: i32) {
             settings.auto_remote_sign = checkbox_checked(ID_SETTINGS_AUTO_REMOTE_SIGN);
             settings.dock_hide_delay_ms =
                 normalized_dock_hide_delay(&get_window_text(SETTINGS_DIALOG.dock_hide_delay));
+            settings.input_start_delay_ms = delay;
+            INPUT_START_DELAY_MS.store(delay, Ordering::SeqCst);
             settings.clinical_path_resolution_profile =
                 usize::from(checkbox_checked(ID_SETTINGS_RES_2160));
+            settings.clinical_path_speed_1080 = selected_clinical_speed(&SETTINGS_SPEED_1080_IDS);
+            settings.clinical_path_speed_2160 = selected_clinical_speed(&SETTINGS_SPEED_2160_IDS);
             settings.launch_alt_f4 = checkbox_checked(ID_SETTINGS_ALT_F4);
+            settings.screenshot_save_format = selected_screenshot_format().to_string();
+            settings.screenshot_save_folder = get_window_text(SETTINGS_DIALOG.screenshot_folder);
             settings.startup_enabled = checkbox_checked(ID_STARTUP_CHECK);
             DOCK_HIDE_DELAY_MS.store(settings.dock_hide_delay_ms, Ordering::SeqCst);
             CLINICAL_PATH_RESOLUTION_PROFILE
                 .store(settings.clinical_path_resolution_profile, Ordering::SeqCst);
+            CLINICAL_PATH_SPEED_1080.store(settings.clinical_path_speed_1080, Ordering::SeqCst);
+            CLINICAL_PATH_SPEED_2160.store(settings.clinical_path_speed_2160, Ordering::SeqCst);
             set_startup_enabled(settings.startup_enabled);
             save_settings(&settings);
             ShowWindow(SETTINGS_DIALOG.hwnd, SW_HIDE);
@@ -2453,6 +2332,55 @@ fn normalized_dock_hide_delay(value: &str) -> u64 {
     value.trim().parse::<u64>().unwrap_or(0).min(5_000)
 }
 
+fn normalized_screenshot_format(value: &str) -> &'static str {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "png" => "png",
+        "jpg" | "jpeg" => "jpg",
+        _ => "none",
+    }
+}
+
+unsafe fn set_screenshot_format_buttons(format: &str) {
+    let selected = normalized_screenshot_format(format);
+    for (id, control, value) in [
+        (
+            ID_SETTINGS_SCREENSHOT_NONE,
+            SETTINGS_DIALOG.screenshot_none,
+            "none",
+        ),
+        (
+            ID_SETTINGS_SCREENSHOT_PNG,
+            SETTINGS_DIALOG.screenshot_png,
+            "png",
+        ),
+        (
+            ID_SETTINGS_SCREENSHOT_JPG,
+            SETTINGS_DIALOG.screenshot_jpg,
+            "jpg",
+        ),
+    ] {
+        set_checkbox(id, control, selected == value);
+    }
+}
+
+fn selected_screenshot_format() -> &'static str {
+    if checkbox_checked(ID_SETTINGS_SCREENSHOT_PNG) {
+        "png"
+    } else if checkbox_checked(ID_SETTINGS_SCREENSHOT_JPG) {
+        "jpg"
+    } else {
+        "none"
+    }
+}
+
+fn default_screenshot_folder() -> PathBuf {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| path.parent().map(Path::to_path_buf))
+        .unwrap_or_else(|| PathBuf::from("."))
+        .join("截图")
+}
+
 unsafe fn choose_executable_file(owner: Hwnd, title: &str, current: &str) -> Option<String> {
     let mut file_buf = [0u16; 1024];
     let current_wide: Vec<u16> = OsStr::new(current).encode_wide().collect();
@@ -2486,16 +2414,48 @@ unsafe fn choose_executable_file(owner: Hwnd, title: &str, current: &str) -> Opt
     )
 }
 
+unsafe fn choose_folder(owner: Hwnd, title: &str) -> Option<String> {
+    let mut display_name = [0u16; 260];
+    let title_w = wide(title);
+    let mut info = BrowseInfoW {
+        hwnd_owner: owner,
+        pidl_root: 0,
+        psz_display_name: display_name.as_mut_ptr(),
+        lpsz_title: title_w.as_ptr(),
+        flags: BIF_RETURNONLYFSDIRS | BIF_NEWDIALOGSTYLE,
+        callback: null_mut(),
+        l_param: 0,
+        image: 0,
+    };
+    let item = SHBrowseForFolderW(&mut info);
+    if item == 0 {
+        return None;
+    }
+    let mut path = [0u16; 1024];
+    let ok = SHGetPathFromIDListW(item, path.as_mut_ptr()) != 0;
+    CoTaskMemFree(item as *mut _);
+    if !ok {
+        return None;
+    }
+    let len = path.iter().position(|value| *value == 0).unwrap_or(0);
+    Some(
+        OsString::from_wide(&path[..len])
+            .to_string_lossy()
+            .to_string(),
+    )
+}
+
 unsafe fn date_picker(hwnd: Hwnd, id: i32, x: i32, y: i32, w: i32, h: i32) -> Hwnd {
+    ui::field_frame(hwnd, id, x, y, w, h);
     let control = CreateWindowExW(
-        WS_EX_STATICEDGE,
+        0,
         wide("SysDateTimePick32").as_ptr(),
         wide("").as_ptr(),
         WS_CHILD | WS_VISIBLE | WS_TABSTOP,
-        x,
-        y,
-        w,
-        h,
+        x + 6,
+        y + 3,
+        w - 12,
+        h - 6,
         hwnd,
         id as Hmenu,
         0,
@@ -2504,7 +2464,16 @@ unsafe fn date_picker(hwnd: Hwnd, id: i32, x: i32, y: i32, w: i32, h: i32) -> Hw
     apply_font(control, MAIN_FONT);
     let format = wide("yyyy-MM-dd");
     SendMessageW(control, DTM_SETFORMATW, 0, format.as_ptr() as Lparam);
-    apply_rounded_region(control, w, h, 10);
+    apply_rounded_region(control, w - 12, h - 6, 8);
+    SetWindowPos(
+        control,
+        HWND_TOP,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
     control
 }
 
@@ -2714,13 +2683,10 @@ unsafe fn show_template_page(show_templates: bool) {
     for i in 0..API_CONTROL_COUNT {
         ShowWindow(API_CONTROLS[i], 0);
     }
-    if !show_templates {
-        DISEASE_DROPDOWN_OPEN.store(false, Ordering::SeqCst);
-        show_disease_dropdown(false);
-    } else {
-        SUPERIOR_PANEL_OPEN.store(false, Ordering::SeqCst);
-        show_superior_panel(false);
-    }
+    DISEASE_DROPDOWN_OPEN.store(false, Ordering::SeqCst);
+    SUPERIOR_PANEL_OPEN.store(false, Ordering::SeqCst);
+    show_disease_dropdown(false);
+    show_superior_panel(false);
 }
 
 unsafe fn show_api_page() {
@@ -2802,7 +2768,7 @@ unsafe fn show_disease_dropdown(show: bool) {
 }
 
 unsafe fn show_superior_panel(show: bool) {
-    let show = show && !TEMPLATE_PAGE_VISIBLE.load(Ordering::SeqCst);
+    let show = superior_panel_should_show(show, TEMPLATE_PAGE_VISIBLE.load(Ordering::SeqCst));
     if show {
         DISEASE_DROPDOWN_OPEN.store(false, Ordering::SeqCst);
         show_disease_dropdown(false);
@@ -2834,6 +2800,10 @@ unsafe fn show_superior_panel(show: bool) {
         set_superior_button_text(0, &selected_superior_name(0), false);
         set_superior_button_text(1, &selected_superior_name(1), false);
     }
+}
+
+fn superior_panel_should_show(requested: bool, template_page_visible: bool) -> bool {
+    requested && template_page_visible
 }
 
 unsafe fn position_selection_popup(popup: Hwnd, anchor: Hwnd, popup_w: i32, popup_h: i32) {
@@ -3623,7 +3593,7 @@ unsafe fn set_dock_hidden_chrome(hidden: bool) {
     let style = if hidden {
         WS_POPUP | WS_VISIBLE
     } else {
-        WS_OVERLAPPEDWINDOW | WS_VISIBLE
+        WS_OVERLAPPEDWINDOW | WS_VISIBLE | 0x02000000
     };
     SetWindowLongPtrW(APP.hwnd, GWL_STYLE, style as isize);
     SetWindowPos(
@@ -3640,24 +3610,20 @@ unsafe fn set_dock_hidden_chrome(hidden: bool) {
 unsafe fn draw_dock_handle(hdc: Hdc, hwnd: Hwnd) {
     let mut rect = Rect::default();
     GetClientRect(hwnd, &mut rect);
-    let top = 3;
-    let bottom = (rect.bottom - 3).max(top + 1);
-    let blue = CreateSolidBrush(rgb(0, 102, 230));
-    let cyan = CreatePen(PS_SOLID, 2, rgb(103, 199, 255));
-    let white = CreatePen(PS_SOLID, 3, rgb(255, 255, 255));
-    let old_brush = SelectObject(hdc, blue);
-    let old_pen = SelectObject(hdc, cyan);
-    RoundRect(hdc, 1, top, rect.right - 1, bottom, 18, 18);
-    SelectObject(hdc, white);
-    let center = (top + bottom) / 2;
-    MoveToEx(hdc, 25, center - 11, null_mut());
-    LineTo(hdc, 14, center);
-    LineTo(hdc, 25, center + 11);
+    rect.left += 1;
+    rect.top += 3;
+    rect.right -= 1;
+    rect.bottom -= 3;
+    ui::rounded(hdc, rect, rgb(34, 102, 204), rgb(34, 102, 204), 14);
+    let center_x = (rect.left + rect.right) / 2;
+    let center_y = (rect.top + rect.bottom) / 2;
+    let pen = CreatePen(PS_SOLID, 2, rgb(255, 255, 255));
+    let old_pen = SelectObject(hdc, pen);
+    MoveToEx(hdc, center_x + 4, center_y - 8, null_mut());
+    LineTo(hdc, center_x - 4, center_y);
+    LineTo(hdc, center_x + 4, center_y + 8);
     SelectObject(hdc, old_pen);
-    SelectObject(hdc, old_brush);
-    DeleteObject(white);
-    DeleteObject(cyan);
-    DeleteObject(blue);
+    DeleteObject(pen);
 }
 
 fn smooth_step(current: i32, target: i32) -> i32 {
@@ -3704,15 +3670,7 @@ unsafe fn set_dock_enabled(enabled: bool) {
 
 unsafe fn update_dock_button() {
     if APP.dock_toggle != 0 {
-        SetWindowTextW(
-            APP.dock_toggle,
-            wide(if DOCK_ENABLED.load(Ordering::SeqCst) {
-                "吸附"
-            } else {
-                "自由"
-            })
-            .as_ptr(),
-        );
+        InvalidateRect(APP.dock_toggle, null(), 1);
     }
 }
 
@@ -3889,9 +3847,9 @@ fn rgb(r: u8, g: u8, b: u8) -> u32 {
 
 fn theme_bg_color() -> u32 {
     if DARK_THEME.load(Ordering::SeqCst) {
-        rgb(28, 28, 30)
+        rgb(27, 30, 34)
     } else {
-        rgb(242, 242, 247)
+        rgb(246, 248, 250)
     }
 }
 
@@ -3899,7 +3857,7 @@ fn theme_text_color() -> u32 {
     if DARK_THEME.load(Ordering::SeqCst) {
         rgb(245, 245, 247)
     } else {
-        rgb(29, 29, 31)
+        rgb(37, 44, 54)
     }
 }
 
@@ -3907,23 +3865,23 @@ fn theme_secondary_text_color() -> u32 {
     if DARK_THEME.load(Ordering::SeqCst) {
         rgb(174, 174, 178)
     } else {
-        rgb(110, 110, 115)
+        rgb(112, 123, 137)
     }
 }
 
 fn theme_control_color() -> u32 {
     if DARK_THEME.load(Ordering::SeqCst) {
-        rgb(38, 40, 44)
+        rgb(45, 50, 56)
     } else {
-        rgb(246, 249, 253)
+        rgb(237, 242, 247)
     }
 }
 
 fn theme_popup_bg_color() -> u32 {
     if DARK_THEME.load(Ordering::SeqCst) {
-        rgb(32, 43, 56)
+        rgb(35, 39, 44)
     } else {
-        rgb(242, 248, 255)
+        rgb(250, 252, 255)
     }
 }
 
@@ -3966,9 +3924,9 @@ unsafe fn apply_popup_theme_to_dc(hdc: Hdc) {
     SetBkColor(
         hdc,
         if DARK_THEME.load(Ordering::SeqCst) {
-            rgb(32, 43, 56)
+            rgb(35, 39, 44)
         } else {
-            rgb(242, 248, 255)
+            rgb(250, 252, 255)
         },
     );
 }
@@ -3995,7 +3953,7 @@ unsafe fn apply_window_chrome(dark: bool) {
     let caption = if dark {
         rgb(44, 44, 46)
     } else {
-        rgb(242, 242, 247)
+        rgb(246, 248, 250)
     };
     let border = if dark {
         rgb(72, 72, 74)
@@ -4005,7 +3963,7 @@ unsafe fn apply_window_chrome(dark: bool) {
     let text = if dark {
         rgb(245, 245, 247)
     } else {
-        rgb(29, 29, 31)
+        rgb(37, 44, 54)
     };
     let int_size = size_of::<i32>() as u32;
     let color_size = size_of::<u32>() as u32;
@@ -4050,7 +4008,7 @@ unsafe fn apply_settings_window_chrome(hwnd: Hwnd, dark: bool) {
     let caption = if dark {
         rgb(44, 44, 46)
     } else {
-        rgb(242, 242, 247)
+        rgb(246, 248, 250)
     };
     let border = if dark {
         rgb(72, 72, 74)
@@ -4060,7 +4018,7 @@ unsafe fn apply_settings_window_chrome(hwnd: Hwnd, dark: bool) {
     let text = if dark {
         rgb(245, 245, 247)
     } else {
-        rgb(29, 29, 31)
+        rgb(37, 44, 54)
     };
     let int_size = size_of::<i32>() as u32;
     let color_size = size_of::<u32>() as u32;
@@ -4099,10 +4057,7 @@ unsafe fn apply_settings_window_chrome(hwnd: Hwnd, dark: bool) {
 unsafe fn set_theme(dark: bool) {
     DARK_THEME.store(dark, Ordering::SeqCst);
     if APP.theme_toggle != 0 {
-        SetWindowTextW(
-            APP.theme_toggle,
-            wide(if dark { "日间" } else { "夜间" }).as_ptr(),
-        );
+        InvalidateRect(APP.theme_toggle, null(), 1);
     }
     if APP.hwnd != 0 {
         apply_window_chrome(dark);
@@ -4124,6 +4079,15 @@ unsafe fn set_theme(dark: bool) {
             InvalidateRect(list, null(), 1);
         }
     }
+    for hwnd in [
+        APP.hwnd,
+        SETTINGS_DIALOG.hwnd,
+        APP.disease_popup,
+        APP.superior_popup,
+        APP.account_popup,
+    ] {
+        ui::redraw_tree(hwnd);
+    }
 }
 
 unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
@@ -4132,6 +4096,10 @@ unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
     }
     let item = &*draw;
     let id = item.ctl_id as i32;
+    if id == ui::FIELD_FRAME {
+        ui::draw_field(item);
+        return;
+    }
     let dark = DARK_THEME.load(Ordering::SeqCst);
     let pressed = item.item_state & ODS_SELECTED != 0;
     let focused = item.item_state & ODS_FOCUS != 0;
@@ -4151,63 +4119,69 @@ unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
             || SendMessageW(item.hwnd_item, BM_GETCHECK, 0, 0) == BST_CHECKED
     };
     let is_stop = id == ID_STOP;
-    let is_toolbar = id == ID_DOCK_TOGGLE || id == ID_THEME_TOGGLE;
-    let is_resolution_option = is_resolution_option_id(id);
-    let is_feature_toggle =
-        id == ID_CLIPBOARD_AUTO || id == ID_SHORTCUT_SAVE_ORDER || is_resolution_option;
+    let is_toolbar = matches!(
+        id,
+        ID_DOCK_TOGGLE
+            | ID_THEME_TOGGLE
+            | ID_CLEANUP_RUNNING_APPS
+            | ID_SETTINGS_OPEN_MAIN
+            | ID_SETTINGS_BROWSE_MEDICAL
+            | ID_SETTINGS_BROWSE_ORDER
+            | ID_SETTINGS_BROWSE_NURSING
+    );
+    let is_segment_option = is_settings_segment_option_id(id);
+    let is_feature_toggle = id == ID_CLIPBOARD_AUTO
+        || id == ID_SHORTCUT_SAVE_ORDER
+        || id == ID_SCREENSHOT_HOTKEY
+        || is_segment_option
+        || matches!(id, ID_SETTINGS_ALT_F4 | ID_SETTINGS_ALT_F4_NO);
     if is_checkbox_id(id) && !is_feature_toggle {
         draw_owner_checkbox(item, checked, focused);
         return;
     }
 
-    let (bg, border, text_color) = if is_feature_toggle && checked {
+    let primary = matches!(id, ID_SHORTCUT_CREATE_ALL | ID_SETTINGS_SAVE);
+    let secondary = id == ID_SHORTCUT_CREATE_POSTOP;
+    let active = checked || (id == ID_DOCK_TOGGLE && DOCK_ENABLED.load(Ordering::SeqCst));
+    let (bg, border, text_color) = if is_stop {
         if dark {
-            (rgb(24, 65, 101), rgb(10, 132, 255), rgb(245, 245, 247))
+            (rgb(57, 36, 40), rgb(105, 57, 65), rgb(255, 151, 155))
         } else {
-            (rgb(214, 236, 255), rgb(0, 110, 230), rgb(0, 83, 176))
+            (rgb(255, 246, 246), rgb(239, 206, 208), rgb(184, 63, 75))
         }
-    } else if dark {
-        if is_tab && checked {
-            (rgb(72, 72, 74), rgb(99, 99, 102), rgb(10, 132, 255))
-        } else if is_tab {
-            (rgb(44, 44, 46), rgb(72, 72, 74), rgb(174, 174, 178))
-        } else if is_stop {
-            (
-                if pressed {
-                    rgb(108, 38, 42)
-                } else {
-                    rgb(73, 38, 41)
-                },
-                rgb(126, 54, 59),
-                rgb(255, 105, 97),
-            )
-        } else if pressed {
-            (rgb(64, 64, 67), rgb(99, 99, 102), rgb(245, 245, 247))
-        } else if is_toolbar {
-            (rgb(58, 58, 60), rgb(72, 72, 74), rgb(209, 209, 214))
+    } else if primary {
+        let color = if pressed {
+            rgb(27, 79, 158)
         } else {
-            (rgb(44, 44, 46), rgb(72, 72, 74), rgb(245, 245, 247))
+            rgb(34, 102, 204)
+        };
+        (color, color, rgb(255, 255, 255))
+    } else if (is_feature_toggle && active) || secondary {
+        if dark {
+            (rgb(30, 60, 56), rgb(59, 115, 99), rgb(143, 221, 194))
+        } else {
+            (rgb(233, 247, 241), rgb(163, 206, 187), rgb(30, 119, 88))
         }
-    } else if is_tab && checked {
-        (rgb(255, 255, 255), rgb(209, 209, 214), rgb(0, 122, 255))
-    } else if is_tab {
-        (rgb(229, 229, 234), rgb(209, 209, 214), rgb(110, 110, 115))
-    } else if is_stop {
+    } else if (is_tab || is_toolbar) && active {
+        if dark {
+            (rgb(39, 58, 81), rgb(74, 108, 152), ui::accent())
+        } else {
+            (rgb(229, 239, 253), rgb(174, 200, 237), ui::accent())
+        }
+    } else if pressed || ui::HOVERED.load(Ordering::SeqCst) == item.hwnd_item {
+        if dark {
+            (rgb(55, 61, 70), ui::accent(), theme_text_color())
+        } else {
+            (rgb(233, 240, 249), ui::accent(), theme_text_color())
+        }
+    } else if is_toolbar || is_tab {
         (
-            if pressed {
-                rgb(255, 214, 217)
-            } else {
-                rgb(255, 236, 238)
-            },
-            rgb(255, 184, 189),
-            rgb(215, 0, 21),
+            theme_bg_color(),
+            theme_bg_color(),
+            theme_secondary_text_color(),
         )
-    } else if pressed {
-        (rgb(224, 239, 255), rgb(133, 190, 255), rgb(0, 98, 204))
-    } else if is_toolbar {
-        (rgb(229, 229, 234), rgb(209, 209, 214), rgb(58, 58, 60))
     } else {
-        (rgb(255, 255, 255), rgb(209, 209, 214), rgb(29, 29, 31))
+        (ui::surface(), ui::border(), theme_text_color())
     };
 
     let canvas_brush = CreateSolidBrush(theme_bg_color());
@@ -4217,7 +4191,7 @@ unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
     let old_pen = SelectObject(item.hdc, GetStockObject(NULL_PEN));
     let outer_brush = CreateSolidBrush(if focused { rgb(0, 122, 255) } else { border });
     let old_brush = SelectObject(item.hdc, outer_brush);
-    let radius = if is_tab || is_toolbar { 14 } else { 12 };
+    let radius = 12;
     RoundRect(
         item.hdc,
         item.rc_item.left,
@@ -4228,13 +4202,7 @@ unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
         radius,
     );
 
-    let inset = if is_feature_toggle && checked {
-        3
-    } else if focused {
-        2
-    } else {
-        1
-    };
+    let inset = if focused { 2 } else { 1 };
     let inner_brush = CreateSolidBrush(bg);
     SelectObject(item.hdc, inner_brush);
     RoundRect(
@@ -4254,56 +4222,7 @@ unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
     SetBkMode(item.hdc, TRANSPARENT);
     SetTextColor(item.hdc, text_color);
     let raw_text = get_window_text(item.hwnd_item);
-    if matches!(
-        id,
-        ID_SHORTCUT_SAVE_ORDER | ID_CLIPBOARD_AUTO | ID_SHORTCUT_VT | ID_SHORTCUT_CLINICAL_CONTINUE
-    ) {
-        let (title, shortcut) = raw_text.split_once('\n').unwrap_or((&raw_text, ""));
-        let offset = if pressed { 1 } else { 0 };
-        let mut title_rect = item.rc_item;
-        title_rect.top += 3 + offset;
-        title_rect.bottom = title_rect.top + 23;
-        let old_font = SelectObject(item.hdc, BUTTON_FONT);
-        let title_text = wide(title);
-        DrawTextW(
-            item.hdc,
-            title_text.as_ptr(),
-            -1,
-            &mut title_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-
-        SetTextColor(item.hdc, theme_secondary_text_color());
-        SelectObject(item.hdc, NOTE_FONT);
-        let mut shortcut_rect = item.rc_item;
-        shortcut_rect.top += 23 + offset;
-        shortcut_rect.bottom -= 3;
-        let shortcut_text = wide(shortcut);
-        DrawTextW(
-            item.hdc,
-            shortcut_text.as_ptr(),
-            -1,
-            &mut shortcut_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-        SelectObject(item.hdc, old_font);
-    } else {
-        let old_font = SelectObject(item.hdc, BUTTON_FONT);
-        let text = wide(&raw_text);
-        let mut text_rect = item.rc_item;
-        if pressed {
-            text_rect.left += 1;
-            text_rect.top += 1;
-        }
-        DrawTextW(
-            item.hdc,
-            text.as_ptr(),
-            -1,
-            &mut text_rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE,
-        );
-        SelectObject(item.hdc, old_font);
-    }
+    ui::button_content(item, id, &raw_text, is_toolbar, pressed, text_color);
 }
 
 fn is_checkbox_id(id: i32) -> bool {
@@ -4317,16 +4236,36 @@ fn is_checkbox_id(id: i32) -> bool {
             | ID_STARTUP_CHECK
             | ID_CLIPBOARD_AUTO
             | ID_SHORTCUT_SAVE_ORDER
+            | ID_SCREENSHOT_HOTKEY
             | ID_SETTINGS_ALT_F4
             | ID_SETTINGS_ALT_F4_NO
             | ID_SETTINGS_RES_1080
             | ID_SETTINGS_RES_2160
+            | ID_SETTINGS_SPEED_1080_1
+            | ID_SETTINGS_SPEED_1080_2
+            | ID_SETTINGS_SPEED_1080_3
+            | ID_SETTINGS_SPEED_1080_4
+            | ID_SETTINGS_SPEED_1080_5
+            | ID_SETTINGS_SPEED_2160_1
+            | ID_SETTINGS_SPEED_2160_2
+            | ID_SETTINGS_SPEED_2160_3
+            | ID_SETTINGS_SPEED_2160_4
+            | ID_SETTINGS_SPEED_2160_5
             | ID_SETTINGS_AUTO_REMOTE_SIGN
+            | ID_SETTINGS_SCREENSHOT_NONE
+            | ID_SETTINGS_SCREENSHOT_PNG
+            | ID_SETTINGS_SCREENSHOT_JPG
     )
 }
 
-fn is_resolution_option_id(id: i32) -> bool {
-    id == ID_SETTINGS_RES_1080 || id == ID_SETTINGS_RES_2160
+fn is_settings_segment_option_id(id: i32) -> bool {
+    id == ID_SETTINGS_RES_1080
+        || id == ID_SETTINGS_RES_2160
+        || matches!(
+            id,
+            ID_SETTINGS_SCREENSHOT_NONE | ID_SETTINGS_SCREENSHOT_PNG | ID_SETTINGS_SCREENSHOT_JPG
+        )
+        || clinical_speed_option(id).is_some()
 }
 
 unsafe fn draw_owner_checkbox(item: &DrawItemStruct, checked: bool, focused: bool) {
@@ -4404,59 +4343,28 @@ unsafe fn draw_owner_checkbox(item: &DrawItemStruct, checked: bool, focused: boo
 }
 
 unsafe fn draw_status_panel(item: &DrawItemStruct) {
-    let dark = DARK_THEME.load(Ordering::SeqCst);
-    let canvas_brush = CreateSolidBrush(theme_bg_color());
-    FillRect(item.hdc, &item.rc_item, canvas_brush);
-    DeleteObject(canvas_brush);
-
-    let border = if dark {
-        rgb(72, 72, 74)
-    } else {
-        rgb(209, 209, 214)
-    };
-    let fill = if dark {
-        rgb(44, 44, 46)
-    } else {
-        rgb(255, 255, 255)
-    };
-    let old_pen = SelectObject(item.hdc, GetStockObject(NULL_PEN));
-    let border_brush = CreateSolidBrush(border);
-    let old_brush = SelectObject(item.hdc, border_brush);
-    RoundRect(
-        item.hdc,
-        item.rc_item.left,
-        item.rc_item.top,
-        item.rc_item.right,
-        item.rc_item.bottom,
-        12,
-        12,
-    );
-    let fill_brush = CreateSolidBrush(fill);
-    SelectObject(item.hdc, fill_brush);
-    RoundRect(
-        item.hdc,
-        item.rc_item.left + 1,
-        item.rc_item.top + 1,
-        item.rc_item.right - 1,
-        item.rc_item.bottom - 1,
-        10,
-        10,
-    );
-    SelectObject(item.hdc, old_brush);
-    SelectObject(item.hdc, old_pen);
-    DeleteObject(fill_brush);
-    DeleteObject(border_brush);
-
+    FillRect(item.hdc, &item.rc_item, theme_brush());
+    let pen = CreatePen(PS_SOLID, 1, ui::border());
+    let previous_pen = SelectObject(item.hdc, pen);
+    MoveToEx(item.hdc, item.rc_item.left, item.rc_item.top, null_mut());
+    LineTo(item.hdc, item.rc_item.right, item.rc_item.top);
+    SelectObject(item.hdc, previous_pen);
+    DeleteObject(pen);
+    ui::icon(item.hdc, ui::Icon::Activity, 1, 12, 14, ui::accent());
     SetBkMode(item.hdc, TRANSPARENT);
     SetTextColor(item.hdc, theme_secondary_text_color());
     let old_font = SelectObject(item.hdc, NOTE_FONT);
-    let text = wide(&get_window_text(item.hwnd_item));
-    let mut text_rect = item.rc_item;
-    text_rect.left += 11;
-    text_rect.right -= 10;
-    text_rect.top += 7;
-    text_rect.bottom -= 6;
-    DrawTextW(item.hdc, text.as_ptr(), -1, &mut text_rect, DT_WORDBREAK);
+    let mut rect = item.rc_item;
+    rect.left += 23;
+    rect.top += 5;
+    rect.right -= 2;
+    DrawTextW(
+        item.hdc,
+        wide(&get_window_text(item.hwnd_item)).as_ptr(),
+        -1,
+        &mut rect,
+        DT_WORDBREAK,
+    );
     SelectObject(item.hdc, old_font);
 }
 
@@ -4465,19 +4373,18 @@ unsafe fn layout_footer(hwnd: Hwnd) {
     if GetClientRect(hwnd, &mut rect) == 0 {
         return;
     }
-    let height = (rect.bottom - rect.top).max(620);
-    let main_x = 20;
+    let height = rect.bottom - rect.top;
     if APP.status != 0 {
-        MoveWindow(APP.status, main_x, height - 88, 270, 50, 1);
+        MoveWindow(APP.status, ui::CONTENT_X, height - 78, ui::CONTENT_W, 38, 1);
     }
     if APP.version != 0 {
-        MoveWindow(APP.version, main_x, height - 28, 164, 20, 1);
+        MoveWindow(APP.version, ui::CONTENT_X, height - 27, 224, 20, 1);
     }
     if APP.settings_button != 0 {
-        MoveWindow(APP.settings_button, main_x + 238, height - 32, 28, 24, 1);
+        MoveWindow(APP.settings_button, 290, height - 34, 34, 30, 1);
     }
     if APP.cleanup_button != 0 {
-        MoveWindow(APP.cleanup_button, main_x + 184, height - 32, 48, 24, 1);
+        MoveWindow(APP.cleanup_button, 248, height - 34, 34, 30, 1);
     }
 }
 
@@ -4628,6 +4535,17 @@ unsafe fn handle_command(id: i32) {
             });
             return;
         }
+        ID_SCREENSHOT_HOTKEY => {
+            let enabled = toggle_checkbox(ID_SCREENSHOT_HOTKEY, APP.screenshot_hotkey);
+            update_feature_toggle_text(ID_SCREENSHOT_HOTKEY, enabled);
+            save_settings(&read_settings_from_ui());
+            set_status(if enabled {
+                "区域截图已开启；按 Alt+A 框选截图。"
+            } else {
+                "区域截图已关闭。"
+            });
+            return;
+        }
         ID_SHORTCUT_MEDICAL_LAUNCH => {
             let settings = read_settings_from_ui();
             save_settings(&settings);
@@ -4735,27 +4653,46 @@ unsafe fn handle_command(id: i32) {
     }
 
     if let Some(button) = BUTTONS.iter().find(|t| t.id == id) {
+        if CLIPBOARD_TYPING_RUNNING.load(Ordering::SeqCst) {
+            set_status("剪贴板内容正在输入，请先停止。");
+            return;
+        }
+        if TEMPLATE_TYPING_RUNNING.swap(true, Ordering::SeqCst) {
+            set_status("已有模板正在等待或输入，请先停止。");
+            return;
+        }
+        remember_input_window(GetForegroundWindow());
+        let original_target = TypingTarget {
+            window: LAST_INPUT_WINDOW.load(Ordering::SeqCst),
+            focus: LAST_INPUT_FOCUS.load(Ordering::SeqCst),
+        };
         let options = read_options();
         let disease_index = selected_disease_index();
         let job = prepare_job(*button, options, disease_index);
         STOP_TYPING.store(false, Ordering::SeqCst);
-        let start_delay_secs;
+        let start_delay_ms = INPUT_START_DELAY_MS.load(Ordering::SeqCst);
         if reminder_enabled() {
             set_status("请把光标放在书写病程的第一个字之前。");
             MessageBoxW(
                 APP.hwnd,
-                wide("点击“确定”后，请在 3 秒内把光标放在书写病程的第一个字之前。程序会逐字模拟键盘输入。输入过程中按右Ctrl+右Alt可停止。").as_ptr(),
+                wide(&format!("点击确定后 {} 秒开始输入。请将光标放在书写病程的第一个字之前；程序也会尝试恢复原输入框。右Ctrl+右Alt可停止。", start_delay_ms / 1000)).as_ptr(),
                 wide("准备模拟输入").as_ptr(),
                 MB_OK,
             );
-            start_delay_secs = 2;
         } else {
-            set_status("3 秒后开始；请把光标放在书写病程的第一个字之前。");
-            start_delay_secs = 3;
+            set_status(&format!("{} 秒后开始；将恢复输入框焦点。", start_delay_ms / 1000));
         }
         thread::spawn(move || {
-            thread::sleep(Duration::from_secs(start_delay_secs));
-            run_job(job);
+            sleep_interruptible(start_delay_ms);
+            if !STOP_TYPING.load(Ordering::SeqCst) {
+                let target = input_target(GetForegroundWindow()).unwrap_or(original_target);
+                if restore_clipboard_target_window(target) {
+                    run_job(job);
+                } else {
+                    set_status("无法恢复输入框焦点，请重新放置光标后重试。");
+                }
+            }
+            TEMPLATE_TYPING_RUNNING.store(false, Ordering::SeqCst);
         });
         return;
     }
@@ -4799,6 +4736,20 @@ fn checkbox_bit(id: i32) -> u32 {
         ID_SETTINGS_AUTO_REMOTE_SIGN => 1 << 10,
         ID_SETTINGS_RES_1080 => 1 << 11,
         ID_SETTINGS_RES_2160 => 1 << 12,
+        ID_SETTINGS_SPEED_1080_1 => 1 << 13,
+        ID_SETTINGS_SPEED_1080_2 => 1 << 14,
+        ID_SETTINGS_SPEED_1080_3 => 1 << 15,
+        ID_SETTINGS_SPEED_1080_4 => 1 << 16,
+        ID_SETTINGS_SPEED_1080_5 => 1 << 17,
+        ID_SETTINGS_SPEED_2160_1 => 1 << 18,
+        ID_SETTINGS_SPEED_2160_2 => 1 << 19,
+        ID_SETTINGS_SPEED_2160_3 => 1 << 20,
+        ID_SETTINGS_SPEED_2160_4 => 1 << 21,
+        ID_SETTINGS_SPEED_2160_5 => 1 << 22,
+        ID_SCREENSHOT_HOTKEY => 1 << 23,
+        ID_SETTINGS_SCREENSHOT_NONE => 1 << 24,
+        ID_SETTINGS_SCREENSHOT_PNG => 1 << 25,
+        ID_SETTINGS_SCREENSHOT_JPG => 1 << 26,
         _ => 0,
     }
 }
@@ -4825,9 +4776,46 @@ unsafe fn toggle_checkbox(id: i32, control: Hwnd) -> bool {
     next
 }
 
+fn clinical_speed_option(id: i32) -> Option<(usize, usize)> {
+    SETTINGS_SPEED_1080_IDS
+        .iter()
+        .position(|candidate| *candidate == id)
+        .map(|index| (0, index + 1))
+        .or_else(|| {
+            SETTINGS_SPEED_2160_IDS
+                .iter()
+                .position(|candidate| *candidate == id)
+                .map(|index| (1, index + 1))
+        })
+}
+
+fn normalized_clinical_speed_level(level: usize) -> usize {
+    if (1..=5).contains(&level) {
+        level
+    } else {
+        3
+    }
+}
+
+unsafe fn set_clinical_speed_buttons(ids: &[i32; 5], controls: &[Hwnd; 5], level: usize) {
+    let selected = normalized_clinical_speed_level(level);
+    for (index, (id, control)) in ids.iter().zip(controls.iter()).enumerate() {
+        set_checkbox(*id, *control, index + 1 == selected);
+    }
+}
+
+fn selected_clinical_speed(ids: &[i32; 5]) -> usize {
+    ids.iter()
+        .position(|id| checkbox_checked(*id))
+        .map(|index| index + 1)
+        .unwrap_or(3)
+}
+
 unsafe fn update_feature_toggle_text(id: i32, enabled: bool) {
     let (control, title, shortcut) = if id == ID_SHORTCUT_SAVE_ORDER {
         (APP.save_order_hotkey, "医嘱快捷保存", "Insert")
+    } else if id == ID_SCREENSHOT_HOTKEY {
+        (APP.screenshot_hotkey, "区域截图", "Alt+A")
     } else {
         (APP.clipboard_auto, "剪贴板自动输入", "Ctrl+Alt+V")
     };
@@ -4920,19 +4908,28 @@ unsafe fn load_settings_into_ui() {
         APP.save_order_hotkey,
         settings.save_order_hotkey,
     );
+    set_checkbox(
+        ID_SCREENSHOT_HOTKEY,
+        APP.screenshot_hotkey,
+        settings.screenshot_enabled,
+    );
     update_feature_toggle_text(ID_CLIPBOARD_AUTO, settings.clipboard_auto);
     update_feature_toggle_text(ID_SHORTCUT_SAVE_ORDER, settings.save_order_hotkey);
+    update_feature_toggle_text(ID_SCREENSHOT_HOTKEY, settings.screenshot_enabled);
     set_selected_disease(settings.disease_index);
     set_ward_selection(settings.ward_building_index, settings.ward_floor);
     set_theme(settings.dark_theme);
     update_api_mode_visibility(settings.api_mode_enabled);
     DOCK_ENABLED.store(settings.dock_enabled, Ordering::SeqCst);
     DOCK_HIDE_DELAY_MS.store(settings.dock_hide_delay_ms, Ordering::SeqCst);
+    INPUT_START_DELAY_MS.store(settings.input_start_delay_ms, Ordering::SeqCst);
     LAUNCH_RESOLUTION_PROFILE.store(settings.launch_resolution_profile.min(1), Ordering::SeqCst);
     CLINICAL_PATH_RESOLUTION_PROFILE.store(
         settings.clinical_path_resolution_profile.min(1),
         Ordering::SeqCst,
     );
+    CLINICAL_PATH_SPEED_1080.store(settings.clinical_path_speed_1080, Ordering::SeqCst);
+    CLINICAL_PATH_SPEED_2160.store(settings.clinical_path_speed_2160, Ordering::SeqCst);
     TASKBAR_VISIBLE.store(settings.taskbar_visible, Ordering::SeqCst);
     DOCK_EDGE.store(DOCK_EDGE_RIGHT, Ordering::SeqCst);
     DOCK_VISIBLE.store(true, Ordering::SeqCst);
@@ -4963,6 +4960,9 @@ unsafe fn read_settings_from_ui() -> Settings {
         startup_enabled: checkbox_checked(ID_STARTUP_CHECK),
         clipboard_auto: checkbox_checked(ID_CLIPBOARD_AUTO),
         save_order_hotkey: checkbox_checked(ID_SHORTCUT_SAVE_ORDER),
+        screenshot_enabled: checkbox_checked(ID_SCREENSHOT_HOTKEY),
+        screenshot_save_format: existing.screenshot_save_format,
+        screenshot_save_folder: existing.screenshot_save_folder,
         clinical_loop_count: normalized_loop_count_text(&get_window_text(APP.clinical_loop_count)),
         create_all_base_time: get_date_picker_value(APP.create_all_base_time),
         postop_base_time: get_date_picker_value(APP.postop_base_time),
@@ -4977,8 +4977,11 @@ unsafe fn read_settings_from_ui() -> Settings {
         remote_sign_port: existing.remote_sign_port,
         auto_remote_sign: existing.auto_remote_sign,
         dock_hide_delay_ms: existing.dock_hide_delay_ms,
+        input_start_delay_ms: existing.input_start_delay_ms,
         launch_resolution_profile: existing.launch_resolution_profile.min(1),
         clinical_path_resolution_profile: existing.clinical_path_resolution_profile.min(1),
+        clinical_path_speed_1080: existing.clinical_path_speed_1080,
+        clinical_path_speed_2160: existing.clinical_path_speed_2160,
         launch_alt_f4: existing.launch_alt_f4,
         api_mode_enabled: existing.api_mode_enabled,
         deepseek_api_key: existing.deepseek_api_key,
@@ -5056,6 +5059,9 @@ unsafe fn get_window_text(hwnd: Hwnd) -> String {
 
 fn load_settings() -> Settings {
     let mut settings = Settings::default();
+    settings.clinical_path_speed_1080 = 3;
+    settings.clinical_path_speed_2160 = 3;
+    settings.input_start_delay_ms = 3000;
     if let Ok(text) = fs::read_to_string(settings_path()) {
         for line in text.lines() {
             if let Some((key, value)) = line.split_once('=') {
@@ -5074,6 +5080,14 @@ fn load_settings() -> Settings {
                     "startup_enabled" => settings.startup_enabled = value.trim() == "1",
                     "clipboard_auto" => settings.clipboard_auto = value.trim() == "1",
                     "save_order_hotkey" => settings.save_order_hotkey = value.trim() == "1",
+                    "screenshot_enabled" => settings.screenshot_enabled = value.trim() == "1",
+                    "screenshot_save_format" => {
+                        settings.screenshot_save_format =
+                            normalized_screenshot_format(value).to_string()
+                    }
+                    "screenshot_save_folder" => {
+                        settings.screenshot_save_folder = decode_setting(value)
+                    }
                     "clinical_loop_count" => {
                         settings.clinical_loop_count =
                             normalized_loop_count_text(&decode_setting(value))
@@ -5097,6 +5111,9 @@ fn load_settings() -> Settings {
                     "dock_hide_delay_ms" => {
                         settings.dock_hide_delay_ms = normalized_dock_hide_delay(value)
                     }
+                    "input_start_delay_ms" => {
+                        settings.input_start_delay_ms = value.trim().parse::<u64>().ok().filter(|ms| *ms <= 60_000).unwrap_or(3000);
+                    }
                     "launch_resolution_profile" => {
                         settings.launch_resolution_profile =
                             value.trim().parse::<usize>().unwrap_or(0).min(1)
@@ -5104,6 +5121,16 @@ fn load_settings() -> Settings {
                     "clinical_path_resolution_profile" => {
                         settings.clinical_path_resolution_profile =
                             value.trim().parse::<usize>().unwrap_or(0).min(1)
+                    }
+                    "clinical_path_speed_1080" => {
+                        settings.clinical_path_speed_1080 = normalized_clinical_speed_level(
+                            value.trim().parse::<usize>().unwrap_or(3),
+                        )
+                    }
+                    "clinical_path_speed_2160" => {
+                        settings.clinical_path_speed_2160 = normalized_clinical_speed_level(
+                            value.trim().parse::<usize>().unwrap_or(3),
+                        )
                     }
                     "launch_alt_f4" => settings.launch_alt_f4 = value.trim() == "1",
                     "api_mode_enabled" => settings.api_mode_enabled = value.trim() == "1",
@@ -5126,12 +5153,14 @@ fn load_settings() -> Settings {
     ) {
         settings.taskbar_visible = true;
     }
+    settings.screenshot_save_format =
+        normalized_screenshot_format(&settings.screenshot_save_format).to_string();
     settings
 }
 
 fn save_settings(settings: &Settings) {
     let text = format!(
-        "username={}\npassword={}\nskip_reminder={}\nwindow_x={}\nwindow_y={}\nwindow_w={}\nwindow_h={}\ndisease_index={}\ndark_theme={}\ndock_enabled={}\ntaskbar_visible={}\nstartup_enabled={}\nclipboard_auto={}\nsave_order_hotkey={}\nclinical_loop_count={}\ncreate_all_base_time={}\npostop_base_time={}\nattending_superior={}\nchief_superior={}\nward_building_index={}\nward_floor={}\nmedical_system_path={}\norder_system_path={}\nnursing_system_path={}\nremote_sign_server={}\nremote_sign_port={}\nauto_remote_sign={}\ndock_hide_delay_ms={}\nlaunch_resolution_profile={}\nclinical_path_resolution_profile={}\nlaunch_alt_f4={}\napi_mode_enabled={}\ndeepseek_api_key={}\napi_prompt_text={}\n",
+        "username={}\npassword={}\nskip_reminder={}\nwindow_x={}\nwindow_y={}\nwindow_w={}\nwindow_h={}\ndisease_index={}\ndark_theme={}\ndock_enabled={}\ntaskbar_visible={}\nstartup_enabled={}\nclipboard_auto={}\nsave_order_hotkey={}\nscreenshot_enabled={}\nscreenshot_save_format={}\nscreenshot_save_folder={}\nclinical_loop_count={}\ncreate_all_base_time={}\npostop_base_time={}\nattending_superior={}\nchief_superior={}\nward_building_index={}\nward_floor={}\nmedical_system_path={}\norder_system_path={}\nnursing_system_path={}\nremote_sign_server={}\nremote_sign_port={}\nauto_remote_sign={}\ndock_hide_delay_ms={}\nlaunch_resolution_profile={}\nclinical_path_resolution_profile={}\nclinical_path_speed_1080={}\nclinical_path_speed_2160={}\nlaunch_alt_f4={}\napi_mode_enabled={}\ndeepseek_api_key={}\napi_prompt_text={}\n",
         encode_setting(&settings.username),
         encode_setting(&settings.password),
         if settings.skip_reminder { "1" } else { "0" },
@@ -5146,6 +5175,9 @@ fn save_settings(settings: &Settings) {
         if settings.startup_enabled { "1" } else { "0" },
         if settings.clipboard_auto { "1" } else { "0" },
         if settings.save_order_hotkey { "1" } else { "0" },
+        if settings.screenshot_enabled { "1" } else { "0" },
+        normalized_screenshot_format(&settings.screenshot_save_format),
+        encode_setting(&settings.screenshot_save_folder),
         encode_setting(&settings.clinical_loop_count),
         encode_setting(&settings.create_all_base_time),
         encode_setting(&settings.postop_base_time),
@@ -5162,11 +5194,14 @@ fn save_settings(settings: &Settings) {
         settings.dock_hide_delay_ms.min(5_000),
         settings.launch_resolution_profile.min(1),
         settings.clinical_path_resolution_profile.min(1),
+        normalized_clinical_speed_level(settings.clinical_path_speed_1080),
+        normalized_clinical_speed_level(settings.clinical_path_speed_2160),
         if settings.launch_alt_f4 { "1" } else { "0" },
         if settings.api_mode_enabled { "1" } else { "0" },
         encode_setting(&settings.deepseek_api_key),
         encode_setting(&settings.api_prompt_text)
     );
+    let text = format!("{}input_start_delay_ms={}\n", text, settings.input_start_delay_ms.min(60_000));
     let _ = fs::write(settings_path(), text);
 }
 
@@ -5237,15 +5272,24 @@ fn normalized_loop_count_text(value: &str) -> String {
         return String::new();
     }
     match value.parse::<u32>() {
-        Ok(count) if (2..=10).contains(&count) => count.to_string(),
+        Ok(count) if (1..=99).contains(&count) => count.to_string(),
         _ => String::new(),
     }
 }
 
-unsafe fn clinical_loop_count_limit() -> Option<u32> {
-    normalized_loop_count_text(&get_window_text(APP.clinical_loop_count))
-        .parse::<u32>()
-        .ok()
+fn parse_clinical_loop_count(value: &str) -> Result<Option<u32>, String> {
+    let value = value.trim();
+    if value.is_empty() {
+        return Ok(None);
+    }
+    match value.parse::<u32>() {
+        Ok(count) if (1..=99).contains(&count) => Ok(Some(count)),
+        _ => Err("循环次数请输入 1–99；留空表示持续运行。".to_string()),
+    }
+}
+
+unsafe fn clinical_loop_count_limit() -> Result<Option<u32>, String> {
+    parse_clinical_loop_count(&get_window_text(APP.clinical_loop_count))
 }
 
 fn encode_setting(value: &str) -> String {
@@ -6328,48 +6372,99 @@ enum OpenLaunchTarget {
     Order,
 }
 
-unsafe fn queue_open_program_flow(username: String, password: String, target: OpenLaunchTarget) {
-    match target {
-        OpenLaunchTarget::Medical => PENDING_MEDICAL_LAUNCH.store(true, Ordering::SeqCst),
-        OpenLaunchTarget::Order => PENDING_ORDER_LAUNCH.store(true, Ordering::SeqCst),
+#[derive(Clone)]
+struct LoginCredentials {
+    username: String,
+    password: String,
+}
+
+struct OpenProgramQueue {
+    running: bool,
+    medical: Option<LoginCredentials>,
+    order: Option<LoginCredentials>,
+}
+
+impl OpenProgramQueue {
+    const fn new() -> Self {
+        Self {
+            running: false,
+            medical: None,
+            order: None,
+        }
     }
+
+    fn enqueue(&mut self, target: OpenLaunchTarget, credentials: LoginCredentials) -> bool {
+        match target {
+            OpenLaunchTarget::Medical => self.medical = Some(credentials),
+            OpenLaunchTarget::Order => self.order = Some(credentials),
+        }
+        let start_worker = !self.running;
+        self.running = true;
+        start_worker
+    }
+
+    fn take_batch(&mut self) -> Option<(Option<LoginCredentials>, Option<LoginCredentials>)> {
+        if self.medical.is_none() && self.order.is_none() {
+            self.running = false;
+            return None;
+        }
+        Some((self.order.take(), self.medical.take()))
+    }
+
+    fn cancel(&mut self) {
+        self.medical = None;
+        self.order = None;
+        self.running = false;
+    }
+}
+
+unsafe fn queue_open_program_flow(username: String, password: String, target: OpenLaunchTarget) {
+    let start_worker = OPEN_PROGRAM_QUEUE
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .enqueue(target, LoginCredentials { username, password });
     STOP_TYPING.store(false, Ordering::SeqCst);
     set_status("已加入启动队列，1.5 秒后执行...");
-
-    if OPEN_PROGRAM_RUNNING.swap(true, Ordering::SeqCst) {
+    if !start_worker {
         return;
     }
 
     thread::spawn(move || {
         loop {
             sleep_interruptible(1500);
-            let run_medical = PENDING_MEDICAL_LAUNCH.swap(false, Ordering::SeqCst);
-            let run_order = PENDING_ORDER_LAUNCH.swap(false, Ordering::SeqCst);
-            if !run_medical && !run_order {
+            let batch = {
+                let mut queue = OPEN_PROGRAM_QUEUE
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                if STOP_TYPING.load(Ordering::SeqCst) {
+                    queue.cancel();
+                    return;
+                }
+                queue.take_batch()
+            };
+            let Some((order, medical)) = batch else {
                 break;
-            }
-
-            if run_order {
-                run_order_system_flow(username.clone(), password.clone());
-                if run_medical {
+            };
+            if let Some(credentials) = order {
+                run_order_system_flow(credentials.username, credentials.password);
+                if medical.is_some() {
                     sleep_interruptible(2000);
                 }
             }
-            if run_medical {
-                run_medical_system_flow(username.clone());
-            }
-
-            if !PENDING_MEDICAL_LAUNCH.load(Ordering::SeqCst)
-                && !PENDING_ORDER_LAUNCH.load(Ordering::SeqCst)
-            {
-                let settings = load_settings();
-                if settings.auto_remote_sign {
-                    unsafe { start_remote_sign_flow(settings) };
+            if let Some(credentials) = medical {
+                if !STOP_TYPING.load(Ordering::SeqCst) {
+                    run_medical_system_flow(credentials.username);
                 }
-                break;
             }
         }
-        OPEN_PROGRAM_RUNNING.store(false, Ordering::SeqCst);
+        if !STOP_TYPING.load(Ordering::SeqCst) {
+            let settings = load_settings();
+            if settings.auto_remote_sign {
+                unsafe {
+                    start_remote_sign_flow(settings);
+                }
+            }
+        }
     });
 }
 
@@ -6407,8 +6502,22 @@ fn request_remote_signature_launch(host: &str, port: u16) -> Result<String, Stri
         .map_err(|error| format!("服务器地址无效：{}", error))?
         .next()
         .ok_or_else(|| "服务器地址未解析到可用 IP。".to_string())?;
-    let mut stream = TcpStream::connect_timeout(&address, Duration::from_secs(3))
-        .map_err(|error| format!("无法连接服务端：{}", error))?;
+    let mut stream =
+        TcpStream::connect_timeout(&address, Duration::from_secs(3)).map_err(|error| {
+            log_event(&format!(
+                "签名服务连接失败，目标={}，错误={}",
+                endpoint, error
+            ));
+            match error.kind() {
+                std::io::ErrorKind::TimedOut => {
+                    format!("连接 {} 超时，请检查服务端监听与防火墙。", endpoint)
+                }
+                std::io::ErrorKind::ConnectionRefused => {
+                    format!("{} 未接受连接，请启动签名监听。", endpoint)
+                }
+                _ => format!("无法连接 {}：{}", endpoint, error),
+            }
+        })?;
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .map_err(|error| format!("设置服务端读取超时失败：{}", error))?;
@@ -6418,14 +6527,26 @@ fn request_remote_signature_launch(host: &str, port: u16) -> Result<String, Stri
     stream
         .write_all(b"RUN_SIGNATURE\n")
         .map_err(|error| format!("发送服务端请求失败：{}", error))?;
-    let mut response = [0u8; 256];
-    let length = stream
-        .read(&mut response)
-        .map_err(|error| format!("读取服务端响应失败：{}", error))?;
-    let message = String::from_utf8_lossy(&response[..length])
-        .trim()
-        .to_string();
-    if message.starts_with("OK") {
+    read_signature_response(&mut stream)
+}
+
+fn read_signature_response(reader: &mut impl Read) -> Result<String, String> {
+    let mut response = Vec::new();
+    let mut byte = [0u8; 1];
+    loop {
+        let count = reader
+            .read(&mut byte)
+            .map_err(|error| format!("读取服务端响应失败：{}", error))?;
+        if count == 0 || byte[0] == b'\n' {
+            break;
+        }
+        if response.len() >= 512 {
+            return Err("服务端响应过长。".to_string());
+        }
+        response.push(byte[0]);
+    }
+    let message = String::from_utf8_lossy(&response).trim().to_string();
+    if message == "OK" || message.starts_with("OK ") {
         Ok(message)
     } else if message.is_empty() {
         Err("服务端未返回确认消息。".to_string())
@@ -6461,6 +6582,7 @@ fn run_medical_system_flow(username: String) {
     mouse_move(points.medical_login.0, points.medical_login.1);
     mouse_left_click();
     sleep_interruptible(250);
+    press_ctrl_a();
     type_literal_text(&username);
     sleep_interruptible(120);
     press_named_key("Enter");
@@ -6483,10 +6605,12 @@ fn run_order_system_flow(username: String, password: String) {
 
     spawn_with_program_directory(&configured_order_system_path());
     sleep_interruptible(1200);
+    press_ctrl_a();
     type_literal_text(&username);
     sleep_interruptible(120);
     press_named_key("Tab");
     sleep_interruptible(120);
+    press_ctrl_a();
     type_literal_text(&password);
     sleep_interruptible(1300);
     click_login_checkbox_by_name("扫码签名", None, 2500);
@@ -7211,9 +7335,36 @@ unsafe fn force_foreground_window(hwnd: Hwnd) {
     }
 }
 
-unsafe fn restore_clipboard_target_window(hwnd: Hwnd) {
-    if hwnd == 0 || IsWindow(hwnd) == 0 {
-        return;
+fn parse_input_start_delay(value: &str) -> Result<u64, &'static str> {
+    value.trim().parse::<u64>().ok().filter(|seconds| *seconds <= 60)
+        .map(|seconds| seconds * 1000).ok_or("请输入 0–60 秒的整数。")
+}
+
+unsafe fn input_target(hwnd: Hwnd) -> Option<TypingTarget> {
+    let mut process = 0;
+    let thread = GetWindowThreadProcessId(hwnd, &mut process);
+    if hwnd == 0 || thread == 0 || process == std::process::id() { return None; }
+    let mut info = GuiThreadInfo { size: size_of::<GuiThreadInfo>() as u32, ..Default::default() };
+    if GetGUIThreadInfo(thread, &mut info) == 0 || info.focus == 0 { return None; }
+    Some(TypingTarget { window: hwnd, focus: info.focus })
+}
+
+unsafe fn remember_input_window(hwnd: Hwnd) {
+    if let Some(target) = input_target(hwnd) {
+        LAST_INPUT_WINDOW.store(target.window, Ordering::SeqCst);
+        LAST_INPUT_FOCUS.store(target.focus, Ordering::SeqCst);
+    }
+}
+
+unsafe fn target_has_focus(target: TypingTarget) -> bool {
+    GetForegroundWindow() == target.window
+        && input_target(target.window).map(|current| current.focus == target.focus).unwrap_or(false)
+}
+
+unsafe fn restore_clipboard_target_window(target: TypingTarget) -> bool {
+    let hwnd = target.window;
+    if hwnd == 0 || IsWindow(hwnd) == 0 || IsWindow(target.focus) == 0 {
+        return false;
     }
 
     let current_thread = GetCurrentThreadId();
@@ -7238,12 +7389,18 @@ unsafe fn restore_clipboard_target_window(hwnd: Hwnd) {
     SetForegroundWindow(hwnd);
     SetActiveWindow(hwnd);
 
+    if attached_target || target_thread == current_thread {
+        SetFocus(target.focus);
+    }
+    let restored = target_has_focus(target);
+
     if attached_foreground {
         AttachThreadInput(current_thread, foreground_thread, 0);
     }
     if attached_target {
         AttachThreadInput(current_thread, target_thread, 0);
     }
+    restored
 }
 
 unsafe fn wait_for_course_creation_completion(
@@ -8049,6 +8206,128 @@ mod tests {
     use super::*;
 
     #[test]
+    fn typing_delay_accepts_zero_and_rejects_invalid_values() {
+        assert_eq!(parse_input_start_delay("0"), Ok(0));
+        assert_eq!(parse_input_start_delay(" 3 "), Ok(3000));
+        assert_eq!(parse_input_start_delay("60"), Ok(60_000));
+        for value in ["", "-1", "61", "1.5", "abc", "18446744073709551616"] {
+            assert!(parse_input_start_delay(value).is_err());
+        }
+    }
+
+    #[test]
+    fn clinical_path_speed_has_five_steps_and_independent_profiles() {
+        assert_eq!(
+            (1..=5).map(clinical_path_speed_percent).collect::<Vec<_>>(),
+            vec![70, 85, 100, 115, 130]
+        );
+        assert_eq!(scaled_clinical_path_delay(1_000, 3), 1_000);
+        assert!(scaled_clinical_path_delay(1_000, 1) > 1_000);
+        assert!(scaled_clinical_path_delay(1_000, 5) < 1_000);
+        assert_eq!(clinical_path_speed_for_profile(0, 2, 5), 2);
+        assert_eq!(clinical_path_speed_for_profile(1, 2, 5), 5);
+        assert_eq!(normalized_clinical_speed_level(0), 3);
+        assert_eq!(normalized_clinical_speed_level(6), 3);
+    }
+
+    #[test]
+    fn screenshot_save_format_defaults_to_clipboard_only() {
+        assert_eq!(normalized_screenshot_format(""), "none");
+        assert_eq!(normalized_screenshot_format("PNG"), "png");
+        assert_eq!(normalized_screenshot_format("jpeg"), "jpg");
+        assert_eq!(normalized_screenshot_format("bmp"), "none");
+    }
+
+    #[test]
+    fn clinical_loop_count_supports_two_digits_without_becoming_unlimited() {
+        assert_eq!(parse_clinical_loop_count("11").unwrap(), Some(11));
+        assert_eq!(parse_clinical_loop_count(" 99 ").unwrap(), Some(99));
+        assert_eq!(parse_clinical_loop_count("").unwrap(), None);
+        assert!(parse_clinical_loop_count("0").is_err());
+        assert!(parse_clinical_loop_count("100").is_err());
+        assert!(parse_clinical_loop_count("abc").is_err());
+        assert_eq!(normalized_loop_count_text("11"), "11");
+    }
+
+    #[test]
+    fn superior_selector_is_available_on_template_page() {
+        assert!(superior_panel_should_show(true, true));
+        assert!(!superior_panel_should_show(true, false));
+        assert!(!superior_panel_should_show(false, true));
+    }
+
+    #[test]
+    fn queued_login_uses_credentials_from_each_click() {
+        let mut queue = OpenProgramQueue::new();
+        assert!(queue.enqueue(
+            OpenLaunchTarget::Medical,
+            LoginCredentials {
+                username: "first-user".into(),
+                password: "first-password".into(),
+            }
+        ));
+        let (_, first) = queue.take_batch().unwrap();
+        assert_eq!(first.unwrap().username, "first-user");
+        assert!(!queue.enqueue(
+            OpenLaunchTarget::Order,
+            LoginCredentials {
+                username: "updated-user".into(),
+                password: "updated-password".into(),
+            }
+        ));
+        let (order, medical) = queue.take_batch().unwrap();
+        let order = order.unwrap();
+        assert_eq!(order.username, "updated-user");
+        assert_eq!(order.password, "updated-password");
+        assert!(medical.is_none());
+        assert!(queue.take_batch().is_none());
+        assert!(queue.enqueue(
+            OpenLaunchTarget::Medical,
+            LoginCredentials {
+                username: "third-user".into(),
+                password: String::new(),
+            }
+        ));
+    }
+
+    #[test]
+    fn repeated_pending_login_replaces_old_credentials_and_cancel_clears_jobs() {
+        let mut queue = OpenProgramQueue::new();
+        for name in ["old", "new"] {
+            queue.enqueue(
+                OpenLaunchTarget::Order,
+                LoginCredentials {
+                    username: name.into(),
+                    password: format!("{name}-password"),
+                },
+            );
+        }
+        let (order, _) = queue.take_batch().unwrap();
+        let order = order.unwrap();
+        assert_eq!(order.username, "new");
+        assert_eq!(order.password, "new-password");
+        queue.enqueue(OpenLaunchTarget::Medical, order);
+        queue.cancel();
+        assert!(queue.take_batch().is_none());
+        assert!(!queue.running);
+    }
+
+    #[test]
+    fn signature_response_reads_complete_line_and_rejects_invalid_replies() {
+        let mut success = &b"OK signature launcher started\r\n"[..];
+        assert_eq!(
+            read_signature_response(&mut success).unwrap(),
+            "OK signature launcher started"
+        );
+        let mut invalid = &b"OKAY invalid\n"[..];
+        assert!(read_signature_response(&mut invalid).is_err());
+        let mut empty = &b""[..];
+        assert!(read_signature_response(&mut empty).is_err());
+        let excessive = vec![b'a'; 513];
+        assert!(read_signature_response(&mut excessive.as_slice()).is_err());
+    }
+
+    #[test]
     fn course_schedule_matches_requested_offsets_and_times() {
         let preop_schedule: Vec<(u32, &str)> = PREOP_COURSE_SPECS
             .iter()
@@ -8338,7 +8617,14 @@ unsafe fn start_clinical_path_continuous_flow() {
         set_status("临床路径正在执行。");
         return;
     }
-    let loop_limit = clinical_loop_count_limit();
+    let loop_limit = match clinical_loop_count_limit() {
+        Ok(limit) => limit,
+        Err(message) => {
+            CLINICAL_PATH_RUNNING.store(false, Ordering::SeqCst);
+            set_status(&message);
+            return;
+        }
+    };
     save_settings(&read_settings_from_ui());
     STOP_TYPING.store(false, Ordering::SeqCst);
     if let Some(limit) = loop_limit {
@@ -8363,6 +8649,13 @@ unsafe fn start_clinical_path_continuous_flow() {
             clinical_path_next_item();
         }
         CLINICAL_PATH_RUNNING.store(false, Ordering::SeqCst);
+        unsafe {
+            if STOP_TYPING.load(Ordering::SeqCst) {
+                set_status(&format!("临床路径已停止，本次完成 {} 次。", completed));
+            } else {
+                set_status(&format!("临床路径已完成，共 {} 次。", completed));
+            }
+        }
     });
 }
 
@@ -8370,11 +8663,12 @@ fn run_clinical_path_flow() {
     let profile = CLINICAL_PATH_RESOLUTION_PROFILE
         .load(Ordering::SeqCst)
         .min(1);
+    let speed_level = clinical_path_speed_level(profile);
     if profile == 0 {
         mouse_move(730, 820);
-        sleep_interruptible(450);
+        clinical_path_sleep(450, speed_level);
         mouse_move(815, 826);
-        sleep_interruptible(450);
+        clinical_path_sleep(450, speed_level);
     }
     let script_name = if profile == 1 {
         "\u{4e34}\u{5e8a}\u{8def}\u{5f84}2160p.Q"
@@ -8402,23 +8696,27 @@ fn run_clinical_path_flow() {
     });
     if profile == 0 {
         mouse_move(730, 820);
-        sleep_interruptible(450);
+        clinical_path_sleep(450, speed_level);
     }
-    run_q_mouse_keyboard_script(&script, true);
+    run_q_mouse_keyboard_script(&script, true, speed_level);
 }
 
 fn clinical_path_next_item() {
+    let profile = CLINICAL_PATH_RESOLUTION_PROFILE
+        .load(Ordering::SeqCst)
+        .min(1);
+    let speed_level = clinical_path_speed_level(profile);
     press_named_key("Tab");
-    sleep_interruptible(180);
+    clinical_path_sleep(180, speed_level);
     press_named_key("Tab");
-    sleep_interruptible(180);
+    clinical_path_sleep(180, speed_level);
     press_named_key("Down");
-    sleep_interruptible(180);
+    clinical_path_sleep(180, speed_level);
     press_named_key("Down");
-    sleep_interruptible(260);
+    clinical_path_sleep(260, speed_level);
 }
 
-fn run_q_mouse_keyboard_script(script: &str, slow: bool) {
+fn run_q_mouse_keyboard_script(script: &str, slow: bool, speed_level: usize) {
     for raw in script.lines() {
         if STOP_TYPING.load(Ordering::SeqCst) {
             return;
@@ -8428,32 +8726,32 @@ fn run_q_mouse_keyboard_script(script: &str, slow: bool) {
             continue;
         }
         if let Some(ms) = parse_delay(line) {
-            sleep_interruptible(scaled_script_delay(ms, slow));
+            sleep_interruptible(scaled_script_delay(ms, slow, speed_level));
         } else if let Some((x, y)) = parse_move_to(line) {
             mouse_move(x, y);
             if slow {
-                sleep_interruptible(100);
+                clinical_path_sleep(100, speed_level);
             }
         } else if line.starts_with("LeftClick") {
-            mouse_left_click();
+            clinical_path_mouse_left_click(speed_level);
             if slow {
-                sleep_interruptible(350);
+                clinical_path_sleep(350, speed_level);
             }
         } else if line.starts_with("LeftDown") {
             mouse_left_down();
             if slow {
-                sleep_interruptible(140);
+                clinical_path_sleep(140, speed_level);
             }
         } else if line.starts_with("LeftUp") {
             mouse_left_up();
             if slow {
-                sleep_interruptible(200);
+                clinical_path_sleep(200, speed_level);
             }
         } else if let Some((key, count)) = parse_key_command(line, "KeyPress") {
             for _ in 0..count {
                 press_macro_key(&key);
                 if slow {
-                    sleep_interruptible(140);
+                    clinical_path_sleep(140, speed_level);
                 }
             }
         } else if let Some((key, count)) = parse_key_command(line, "KeyDown") {
@@ -8461,7 +8759,7 @@ fn run_q_mouse_keyboard_script(script: &str, slow: bool) {
                 if let Some(vk) = macro_key_to_vk(&key) {
                     unsafe { send_virtual_key(vk, false) };
                     if slow {
-                        sleep_interruptible(100);
+                        clinical_path_sleep(100, speed_level);
                     }
                 }
             }
@@ -8470,30 +8768,62 @@ fn run_q_mouse_keyboard_script(script: &str, slow: bool) {
                 if let Some(vk) = macro_key_to_vk(&key) {
                     unsafe { send_virtual_key(vk, true) };
                     if slow {
-                        sleep_interruptible(125);
+                        clinical_path_sleep(125, speed_level);
                     }
                 }
             }
         } else if let Some(text) = parse_say_string(line) {
             type_text(&text);
             if slow {
-                sleep_interruptible(200);
+                clinical_path_sleep(200, speed_level);
             }
         } else if let Some(path) = parse_run_app(line) {
             spawn_with_program_directory(&path);
             if slow {
-                sleep_interruptible(540);
+                clinical_path_sleep(540, speed_level);
             }
         }
     }
 }
 
-fn scaled_script_delay(ms: u64, slow: bool) -> u64 {
-    if slow {
+fn scaled_script_delay(ms: u64, slow: bool, speed_level: usize) -> u64 {
+    let baseline = if slow {
         (((ms as f64) * 0.77).round() as u64).clamp(120, 1800)
     } else {
         ms
-    }
+    };
+    scaled_clinical_path_delay(baseline, speed_level)
+}
+
+fn clinical_path_speed_level(profile: usize) -> usize {
+    clinical_path_speed_for_profile(
+        profile,
+        CLINICAL_PATH_SPEED_1080.load(Ordering::SeqCst),
+        CLINICAL_PATH_SPEED_2160.load(Ordering::SeqCst),
+    )
+}
+
+fn clinical_path_speed_for_profile(profile: usize, speed_1080: usize, speed_2160: usize) -> usize {
+    normalized_clinical_speed_level(if profile == 1 { speed_2160 } else { speed_1080 })
+}
+
+fn clinical_path_speed_percent(level: usize) -> u64 {
+    70 + (normalized_clinical_speed_level(level) as u64 - 1) * 15
+}
+
+fn scaled_clinical_path_delay(ms: u64, level: usize) -> u64 {
+    let speed_percent = clinical_path_speed_percent(level);
+    ((ms.saturating_mul(100) + speed_percent - 1) / speed_percent).max(1)
+}
+
+fn clinical_path_sleep(ms: u64, speed_level: usize) {
+    sleep_interruptible(scaled_clinical_path_delay(ms, speed_level));
+}
+
+fn clinical_path_mouse_left_click(speed_level: usize) {
+    mouse_left_down();
+    clinical_path_sleep(40, speed_level);
+    mouse_left_up();
 }
 
 fn parse_delay(line: &str) -> Option<u64> {
@@ -8725,34 +9055,42 @@ impl SimpleRng {
 }
 
 unsafe fn start_clipboard_typing_flow() {
+    if TEMPLATE_TYPING_RUNNING.load(Ordering::SeqCst) {
+        set_status("模板正在等待或输入，请先停止。");
+        return;
+    }
     if CLIPBOARD_TYPING_RUNNING.swap(true, Ordering::SeqCst) {
         set_status("剪贴板内容正在输入。");
         return;
     }
     STOP_TYPING.store(false, Ordering::SeqCst);
+    let target = TypingTarget {
+        window: CLIPBOARD_TARGET_WINDOW.load(Ordering::SeqCst),
+        focus: CLIPBOARD_TARGET_FOCUS.load(Ordering::SeqCst),
+    };
+    let delay = INPUT_START_DELAY_MS.load(Ordering::SeqCst);
     set_status("已读取快捷键；松开 Ctrl 和 Alt 后开始逐字输入。");
-    thread::spawn(|| {
+    thread::spawn(move || {
         let text = unsafe { read_clipboard_unicode_text() };
         let result = match text {
             Ok(text) if text.is_empty() => Err("剪贴板中没有文字".to_string()),
             Ok(text) => {
                 let mut waited = 0;
-                while (CTRL_DOWN.load(Ordering::SeqCst) || ALT_DOWN.load(Ordering::SeqCst))
-                    && waited < 2000
-                {
+                while activation_keys_held() && waited < 5000 && !STOP_TYPING.load(Ordering::SeqCst) {
                     thread::sleep(Duration::from_millis(20));
                     waited += 20;
                 }
-                // Ctrl+Alt+V is intercepted by the low-level hook. Restore
-                // the original input window without replacing its child-edit focus.
-                let target = CLIPBOARD_TARGET_WINDOW.load(Ordering::SeqCst);
-                if target != 0 && target != APP.hwnd && IsWindow(target) != 0 {
-                    restore_clipboard_target_window(target);
-                    thread::sleep(Duration::from_millis(120));
+                sleep_interruptible(delay);
+                if STOP_TYPING.load(Ordering::SeqCst) {
+                    Err("输入已取消".to_string())
+                } else if activation_keys_held() {
+                    Err("快捷键尚未松开，请松开后重试".to_string())
+                } else if !restore_clipboard_target_window(target) {
+                    Err("无法恢复原输入框焦点，请重新放置光标后重试".to_string())
+                } else {
+                    sleep_interruptible(120);
+                    type_clipboard_text_fast(&text, target)
                 }
-                thread::sleep(Duration::from_millis(40));
-                type_clipboard_text_fast(&text);
-                Ok(())
             }
             Err(error) => Err(error),
         };
@@ -8767,6 +9105,10 @@ unsafe fn start_clipboard_typing_flow() {
             }
         }
     });
+}
+
+fn activation_keys_held() -> bool {
+    unsafe { [0x11, 0x12, 0x56].iter().any(|key| GetAsyncKeyState(*key) < 0) }
 }
 
 unsafe fn read_clipboard_unicode_text() -> Result<String, String> {
@@ -8790,7 +9132,7 @@ unsafe fn read_clipboard_unicode_text() -> Result<String, String> {
         CloseClipboard();
         return Err("无法读取剪贴板文本".to_string());
     }
-    let pointer = GlobalLock(handle);
+    let pointer = GlobalLock(handle) as *const u16;
     if pointer.is_null() {
         CloseClipboard();
         return Err("无法锁定剪贴板文本".to_string());
@@ -8807,11 +9149,14 @@ unsafe fn read_clipboard_unicode_text() -> Result<String, String> {
     Ok(text)
 }
 
-fn type_clipboard_text_fast(text: &str) {
+fn type_clipboard_text_fast(text: &str, mut target: TypingTarget) -> Result<(), String> {
     let mut chars = text.chars().peekable();
     while let Some(ch) = chars.next() {
         if STOP_TYPING.load(Ordering::SeqCst) {
-            return;
+            return Err("输入已停止".to_string());
+        }
+        if unsafe { !target_has_focus(target) } {
+            return Err("输入框焦点发生变化，已停止输入".to_string());
         }
         match ch {
             '\r' => {
@@ -8839,7 +9184,13 @@ fn type_clipboard_text_fast(text: &str) {
                 }
             }
         }
+        if matches!(ch, '\r' | '\n' | '\t') {
+            if let Some(current) = unsafe { input_target(target.window) } {
+                target.focus = current.focus;
+            }
+        }
     }
+    Ok(())
 }
 
 fn type_text(text: &str) {
@@ -8847,22 +9198,16 @@ fn type_text(text: &str) {
         if STOP_TYPING.load(Ordering::SeqCst) {
             return;
         }
-        unsafe {
-            if let Some((vk, shift)) = char_to_vk(ch) {
-                if shift {
-                    send_virtual_key(0x10, false);
-                }
-                send_virtual_key(vk, false);
-                send_virtual_key(vk, true);
-                if shift {
-                    send_virtual_key(0x10, true);
-                }
-            } else {
+        match ch {
+            '\r' => continue,
+            '\n' => press_named_key("Enter"),
+            '\t' => press_named_key("Tab"),
+            _ => unsafe {
                 for unit in ch.encode_utf16(&mut [0; 2]) {
                     send_unicode_key(*unit, false);
                     send_unicode_key(*unit, true);
                 }
-            }
+            },
         }
         thread::sleep(Duration::from_millis(25));
     }
@@ -9011,24 +9356,6 @@ unsafe fn send_virtual_key(vk: u16, key_up: bool) {
     SendInput(1, &input, size_of::<Input>() as i32);
 }
 
-fn char_to_vk(ch: char) -> Option<(u16, bool)> {
-    match ch {
-        'a'..='z' => Some((ch.to_ascii_uppercase() as u16, false)),
-        'A'..='Z' => Some((ch as u16, true)),
-        '0'..='9' => Some((ch as u16, false)),
-        '.' => Some((0xBE, false)),
-        ',' => Some((0xBC, false)),
-        '-' => Some((0xBD, false)),
-        '/' => Some((0xBF, false)),
-        ':' => Some((0xBA, true)),
-        ';' => Some((0xBA, false)),
-        ' ' => Some((0x20, false)),
-        '\n' => Some((0x0D, false)),
-        '\t' => Some((0x09, false)),
-        _ => None,
-    }
-}
-
 unsafe fn set_status(text: &str) {
     SetWindowTextW(APP.status, wide(text).as_ptr());
     InvalidateRect(APP.status, null(), 1);
@@ -9037,6 +9364,41 @@ unsafe fn set_status(text: &str) {
 unsafe fn apply_font(hwnd: Hwnd, font: Hfont) {
     if hwnd != 0 && font != 0 {
         SendMessageW(hwnd, WM_SETFONT, font as Wparam, 1);
+    }
+}
+
+unsafe fn start_screenshot_capture() {
+    let settings = load_settings();
+    let folder = if settings.screenshot_save_folder.trim().is_empty() {
+        default_screenshot_folder()
+    } else {
+        PathBuf::from(settings.screenshot_save_folder.trim())
+    };
+    DOCK_SUSPEND_UNTIL_MS.store(u64::MAX, Ordering::SeqCst);
+    let options = screenshot::CaptureOptions {
+        owner: APP.hwnd,
+        save_format: normalized_screenshot_format(&settings.screenshot_save_format).to_string(),
+        save_folder: folder,
+    };
+    match screenshot::begin(options) {
+        Ok(()) => set_status("拖动鼠标框选截图区域；Esc 或右键取消。"),
+        Err(error) => {
+            DOCK_SUSPEND_UNTIL_MS.store(0, Ordering::SeqCst);
+            set_status(&format!("区域截图失败：{}", error));
+        }
+    }
+}
+
+unsafe fn handle_screenshot_result() {
+    DOCK_SUSPEND_UNTIL_MS.store(0, Ordering::SeqCst);
+    match screenshot::take_result() {
+        Some(Ok(screenshot::CaptureOutcome::ClipboardOnly)) => set_status("截图已复制到剪贴板。"),
+        Some(Ok(screenshot::CaptureOutcome::Saved(path))) => {
+            set_status(&format!("截图已复制并保存：{}", path.display()))
+        }
+        Some(Ok(screenshot::CaptureOutcome::Cancelled)) => set_status("已取消截图。"),
+        Some(Err(error)) => set_status(&format!("区域截图失败：{}", error)),
+        None => {}
     }
 }
 
@@ -9102,16 +9464,34 @@ extern "system" fn keyboard_proc(n_code: i32, w_param: Wparam, l_param: Lparam) 
                         // Capture this before starting the worker. At this
                         // point it is still the window where the user placed
                         // the caret, rather than the assistant's status UI.
-                        let target = GetForegroundWindow();
+                        let target = input_target(GetForegroundWindow());
                         // Always refresh the value, including when the
                         // assistant itself is foreground, so a prior target
                         // can never be reused accidentally.
-                        CLIPBOARD_TARGET_WINDOW.store(target, Ordering::SeqCst);
-                        start_clipboard_typing_flow();
+                        if !CLIPBOARD_TYPING_RUNNING.load(Ordering::SeqCst) {
+                            CLIPBOARD_TARGET_WINDOW.store(target.map(|t| t.window).unwrap_or(0), Ordering::SeqCst);
+                            CLIPBOARD_TARGET_FOCUS.store(target.map(|t| t.focus).unwrap_or(0), Ordering::SeqCst);
+                            PostMessageW(APP.hwnd, WM_START_CLIPBOARD_TYPING, 0, 0);
+                        }
                     }
                     return 1;
                 }
                 if is_up && CLIPBOARD_HOTKEY_DOWN.swap(false, Ordering::SeqCst) {
+                    return 1;
+                }
+            }
+
+            if event.vk_code == VK_A {
+                let screenshot_hotkey = checkbox_checked(ID_SCREENSHOT_HOTKEY)
+                    && ALT_DOWN.load(Ordering::SeqCst)
+                    && !CTRL_DOWN.load(Ordering::SeqCst);
+                if is_down && screenshot_hotkey {
+                    if !SCREENSHOT_HOTKEY_DOWN.swap(true, Ordering::SeqCst) {
+                        PostMessageW(APP.hwnd, WM_SCREENSHOT_START, 0, 0);
+                    }
+                    return 1;
+                }
+                if is_up && SCREENSHOT_HOTKEY_DOWN.swap(false, Ordering::SeqCst) {
                     return 1;
                 }
             }

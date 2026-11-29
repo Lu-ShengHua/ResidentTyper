@@ -1,6 +1,7 @@
 # Rust build output
 /target/
 /target_v*_msvc/
+/target_win7_*/
 
 # Local runtime data and secrets
 /settings.txt
