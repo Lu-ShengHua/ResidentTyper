@@ -973,8 +973,9 @@ pub unsafe fn main_controls(hwnd: Hwnd) {
         (ID_SHORTCUT_MEDICAL_LAUNCH, "病历系统", 18, 448, 149),
         (ID_SHORTCUT_ORDER_LAUNCH, "医嘱系统", 175, 448, 149),
         (ID_SHORTCUT_REMOTE_SIGN, "服务端一键签名", 18, 494, 306),
-        (ID_ACCOUNT_QUERY, "账号查询", 18, 640, 149),
-        (ID_NURSING_LAUNCH, "远卓护理", 175, 640, 149),
+        (ID_ACCOUNT_QUERY, "账号查询", 18, 640, 98),
+        (ID_SEARCH_PANEL, "检验查询", 121, 640, 98),
+        (ID_NURSING_LAUNCH, "远卓护理", 224, 640, 98),
     ] {
         register_shortcut_control(button(hwnd, id, text, x, y, w, 38));
     }

@@ -282,8 +282,7 @@ pub unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
     let is_stop = id == ID_STOP;
     let is_toolbar = matches!(
         id,
-        ID_SEARCH_PANEL
-            | ID_DOCK_TOGGLE
+        ID_DOCK_TOGGLE
             | ID_THEME_TOGGLE
             | ID_CLEANUP_RUNNING_APPS
             | ID_SETTINGS_OPEN_MAIN
