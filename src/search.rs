@@ -12,10 +12,12 @@ const ID_SEARCH_CLOSE: i32 = 9303;
 const ID_SEARCH_LIST: i32 = 9304;
 const ID_SEARCH_RELOAD: i32 = 9306;
 
-const SEARCH_PANEL_W: i32 = 470;
-const RESULT_ROW_H: i32 = 56;
-const LB_RESETCONTENT: u32 = 0x01A1;
-const LB_SETITEMHEIGHT: u32 = 0x01A8;
+const SEARCH_PANEL_W: i32 = 620;
+const RESULT_ROW_H: i32 = 58;
+// LB_RESETCONTENT is 0x0184; 0x01A1 is LB_GETITEMHEIGHT.
+// LB_SETITEMHEIGHT is 0x01A0; 0x01A8 is LB_INITSTORAGE.
+const LB_RESETCONTENT: u32 = 0x0184;
+const LB_SETITEMHEIGHT: u32 = 0x01A0;
 const EN_CHANGE: u16 = 256;
 const VK_ESCAPE: Wparam = 0x1B;
 const VK_RETURN: Wparam = 0x0D;
@@ -24,6 +26,7 @@ const LBS_OWNERDRAWFIXED: u32 = 0x0010;
 const LBS_HASSTRINGS: u32 = 0x0040;
 const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
 const WS_BORDER: u32 = 0x00800000;
+const DT_END_ELLIPSIS: u32 = 0x00008000;
 const INDEX_FILE: &str = "项目检索索引.csv";
 const STAFF_FILE: &str = "人员名单.csv";
 const MODE_LAB: i32 = 0;
@@ -563,7 +566,13 @@ unsafe fn draw_result_item(kind: i32, item: &DrawItemStruct) {
         right: rect.right - 10,
         bottom: rect.top + 27,
     };
-    DrawTextW(hdc, wide(&primary).as_ptr(), -1, &mut first_rect, DT_SINGLELINE);
+    DrawTextW(
+        hdc,
+        wide(&primary).as_ptr(),
+        -1,
+        &mut first_rect,
+        DT_SINGLELINE | DT_END_ELLIPSIS,
+    );
 
     SetTextColor(hdc, theme_secondary_text_color());
     let mut second_rect = Rect {
@@ -577,7 +586,7 @@ unsafe fn draw_result_item(kind: i32, item: &DrawItemStruct) {
         wide(&secondary).as_ptr(),
         -1,
         &mut second_rect,
-        DT_SINGLELINE,
+        DT_SINGLELINE | DT_END_ELLIPSIS,
     );
 }
 
@@ -591,13 +600,13 @@ unsafe fn search_panel_proc(
     let ui = &mut *ui_for(kind);
     match msg {
         WM_CREATE => {
-            ui.input = edit_box(hwnd, ID_SEARCH_INPUT, 16, 56, 296, 34);
+            ui.input = edit_box(hwnd, ID_SEARCH_INPUT, 16, 56, 446, 34);
             apply_font(ui.input, MAIN_FONT);
-            button(hwnd, ID_SEARCH_RUN, "检索", 322, 56, 58, 34);
-            button(hwnd, ID_SEARCH_CLEAR, "清空", 386, 56, 58, 34);
+            button(hwnd, ID_SEARCH_RUN, "检索", 472, 56, 58, 34);
+            button(hwnd, ID_SEARCH_CLEAR, "清空", 536, 56, 68, 34);
             button(hwnd, ID_SEARCH_RELOAD, "重载", 16, 100, 58, 26);
-            button(hwnd, ID_SEARCH_CLOSE, "收起", 386, 100, 58, 26);
-            ui.status = note_label(hwnd, "", 84, 104, 292, 22);
+            button(hwnd, ID_SEARCH_CLOSE, "收起", 536, 100, 68, 26);
+            ui.status = note_label(hwnd, "", 84, 104, 442, 22);
             ui.list = CreateWindowExW(
                 0,
                 wide("LISTBOX").as_ptr(),
@@ -606,7 +615,7 @@ unsafe fn search_panel_proc(
                     | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
                 16,
                 134,
-                428,
+                578,
                 400,
                 hwnd,
                 ID_SEARCH_LIST as Hmenu,
@@ -627,7 +636,7 @@ unsafe fn search_panel_proc(
                 },
                 16,
                 40,
-                428,
+                578,
                 14,
             );
             set_panel_status(kind);
@@ -700,7 +709,7 @@ unsafe fn search_panel_proc(
         WM_SIZE => {
             let height = hiword(l_param as u32) as i32;
             if ui.list != 0 && height > 160 {
-                MoveWindow(ui.list, 16, 134, 428, height - 150, 1);
+                MoveWindow(ui.list, 16, 134, 578, height - 150, 1);
             }
             0
         }
@@ -809,6 +818,15 @@ mod tests {
         let fields = parse_csv_line("检验,CCU,\"模板,名称\",123,代码,项目,拼音");
         assert_eq!(fields[2], "模板,名称");
         assert_eq!(fields.len(), 7);
+    }
+
+    #[test]
+    fn listbox_message_constants_are_correct() {
+        // These two were historically swapped with LB_GETITEMHEIGHT / LB_INITSTORAGE,
+        // which broke result clearing and row height at the same time.
+        assert_eq!(LB_RESETCONTENT, 0x0184);
+        assert_eq!(LB_SETITEMHEIGHT, 0x01A0);
+        assert!(RESULT_ROW_H >= 56);
     }
 
     #[test]
