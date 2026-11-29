@@ -17,11 +17,11 @@ const LAB_SEARCH_WINDOW_CLASS: &str = "ResidentTyperLabSearchWindow";
 const STAFF_SEARCH_WINDOW_CLASS: &str = "ResidentTyperStaffSearchWindow";
 pub const ID_SEARCH_PANEL: i32 = 427;
 const ID_SEARCH_INPUT: i32 = 9300;
-const ID_SEARCH_RUN: i32 = 9301;
-const ID_SEARCH_CLEAR: i32 = 9302;
-const ID_SEARCH_CLOSE: i32 = 9303;
+pub const ID_SEARCH_RUN: i32 = 9301;
+pub const ID_SEARCH_CLEAR: i32 = 9302;
+pub const ID_SEARCH_CLOSE: i32 = 9303;
 const ID_SEARCH_LIST: i32 = 9304;
-const ID_SEARCH_RELOAD: i32 = 9306;
+pub const ID_SEARCH_RELOAD: i32 = 9306;
 const ID_SEARCH_DEBOUNCE: i32 = 9307;
 const SEARCH_DEBOUNCE_MS: u32 = 140;
 
@@ -33,6 +33,11 @@ const LB_RESETCONTENT: u32 = 0x0184;
 const LB_SETITEMHEIGHT: u32 = 0x01A0;
 const LB_INITSTORAGE: u32 = 0x01A8;
 const WM_SETREDRAW: u32 = 0x000B;
+const WM_NCHITTEST: u32 = 0x0084;
+const HTCAPTION: Lresult = 2;
+const CS_DROPSHADOW: u32 = 0x00020000;
+const NULL_BRUSH: i32 = 5;
+const PANEL_RADIUS: i32 = 20;
 const EN_CHANGE: u16 = 256;
 const VK_ESCAPE: Wparam = 0x1B;
 const VK_RETURN: Wparam = 0x0D;
@@ -40,7 +45,6 @@ const LBS_NOTIFY: u32 = 0x0001;
 const LBS_OWNERDRAWFIXED: u32 = 0x0010;
 const LBS_HASSTRINGS: u32 = 0x0040;
 const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
-const WS_BORDER: u32 = 0x00800000;
 const DT_END_ELLIPSIS: u32 = 0x00008000;
 const INDEX_FILE: &str = "项目检索索引.csv";
 const STAFF_FILE: &str = "人员名单.csv";
@@ -352,7 +356,7 @@ unsafe fn register_search_class_named(
 ) {
     let class_name = wide(class_name);
     let wc = WndClassW {
-        style: 0,
+        style: CS_DROPSHADOW,
         lpfn_wnd_proc: proc,
         cb_cls_extra: 0,
         cb_wnd_extra: 0,
@@ -417,6 +421,31 @@ pub unsafe fn show_staff_search_panel() {
     show_panel(MODE_STAFF);
 }
 
+pub unsafe fn toggle_lab_search_panel() {
+    toggle_panel(MODE_LAB);
+}
+
+pub unsafe fn toggle_staff_search_panel() {
+    toggle_panel(MODE_STAFF);
+}
+
+unsafe fn entry_id_for(kind: i32) -> i32 {
+    if kind == MODE_STAFF {
+        ID_ACCOUNT_QUERY
+    } else {
+        ID_SEARCH_PANEL
+    }
+}
+
+unsafe fn toggle_panel(kind: i32) {
+    let ui = &*ui_for(kind);
+    if ui.hwnd != 0 && IsWindowVisible(ui.hwnd) != 0 {
+        hide_panel_and_restore_dock(kind);
+    } else {
+        show_panel(kind);
+    }
+}
+
 unsafe fn show_panel(kind: i32) {
     if DOCK_HANDLE_HWND != 0 && IsWindowVisible(DOCK_HANDLE_HWND) != 0 {
         restore_main_from_dock_handle();
@@ -438,7 +467,7 @@ unsafe fn show_panel(kind: i32) {
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             wide(class_name).as_ptr(),
             wide(caption).as_ptr(),
-            WS_OVERLAPPEDWINDOW & !0x00010000,
+            WS_POPUP,
             0,
             0,
             SEARCH_PANEL_W,
@@ -467,18 +496,13 @@ unsafe fn show_panel(kind: i32) {
     if ui.input != 0 {
         SetFocus(ui.input);
     }
+    set_toggle_active(entry_id_for(kind), true);
 }
 
 unsafe fn set_panel_status(kind: i32) {
     let ui = &*ui_for(kind);
-    set_label_text(
-        ui.status,
-        if kind == MODE_STAFF {
-            "输入姓名或工号，空格分隔多个条件。"
-        } else {
-            "输入项目名称关键字，空格分隔多个条件。"
-        },
-    );
+    let _ = kind;
+    set_label_text(ui.status, "输入即查 · 回车搜索");
 }
 
 pub unsafe fn refresh_search_theme() {
@@ -496,6 +520,7 @@ unsafe fn hide_panel(kind: i32) {
     if ui.hwnd != 0 {
         ShowWindow(ui.hwnd, SW_HIDE);
     }
+    set_toggle_active(entry_id_for(kind), false);
 }
 
 unsafe fn hide_panel_and_restore_dock(kind: i32) {
@@ -546,7 +571,7 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
         let matches = search_staff(&entries, &query);
         if matches.is_empty() {
             SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
-            set_label_text(ui.status, "未找到对应人员，试试姓名或工号。");
+            set_label_text(ui.status, "未找到人员");
             return;
         }
         for entry in matches.iter().take(MAX_RESULTS) {
@@ -556,14 +581,9 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
             ));
         }
         summary = if matches.len() > MAX_RESULTS {
-            format!(
-                "共 {} 人 · 显示前 {} 人 · 关键字：{}",
-                matches.len(),
-                MAX_RESULTS,
-                query.trim()
-            )
+            format!("共 {} 人 · 显示前 {} 人", matches.len(), MAX_RESULTS)
         } else {
-            format!("共 {} 人 · 关键字：{}", matches.len(), query.trim())
+            format!("共 {} 人", matches.len())
         };
     } else {
         let entries = match get_entries(force_reload) {
@@ -576,7 +596,7 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
         let matches = search_entries(&entries, &query);
         if matches.is_empty() {
             SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
-            set_label_text(ui.status, "未找到匹配项目，试试减少关键字。");
+            set_label_text(ui.status, "未找到项目");
             return;
         }
         for entry in matches.iter().take(MAX_RESULTS) {
@@ -586,14 +606,9 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
             ));
         }
         summary = if matches.len() > MAX_RESULTS {
-            format!(
-                "共 {} 条结果 · 显示前 {} 条 · 关键字：{}",
-                matches.len(),
-                MAX_RESULTS,
-                query.trim()
-            )
+            format!("共 {} 条 · 显示前 {} 条", matches.len(), MAX_RESULTS)
         } else {
-            format!("共 {} 条结果 · 关键字：{}", matches.len(), query.trim())
+            format!("共 {} 条", matches.len())
         };
     }
 
@@ -619,47 +634,45 @@ unsafe fn draw_result_item(kind: i32, item: &DrawItemStruct) {
     let hdc = item.hdc;
     let rect = item.rc_item;
     let selected = (item.item_state & ODS_SELECTED) != 0;
+    let dark = DARK_THEME.load(Ordering::SeqCst);
+
+    let panel_brush = CreateSolidBrush(theme_bg_color());
+    FillRect(hdc, &rect, panel_brush);
+    DeleteObject(panel_brush);
+
+    // macOS-like result card: soft rounded surface, no hard dividers or bars.
+    let card = Rect {
+        left: rect.left + 8,
+        top: rect.top + 3,
+        right: rect.right - 8,
+        bottom: rect.bottom - 3,
+    };
     let row_color = if selected {
         theme_control_color()
     } else if item.item_id % 2 == 0 {
-        theme_bg_color()
-    } else if DARK_THEME.load(Ordering::SeqCst) {
+        ui::surface()
+    } else if dark {
         rgb(34, 38, 43)
     } else {
-        rgb(238, 243, 249)
+        rgb(244, 247, 250)
     };
     let brush = CreateSolidBrush(row_color);
-    FillRect(hdc, &rect, brush);
+    let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+    let old_brush = SelectObject(hdc, brush);
+    RoundRect(hdc, card.left, card.top, card.right, card.bottom, 10, 10);
+    SelectObject(hdc, old_brush);
+    SelectObject(hdc, old_pen);
     DeleteObject(brush);
-    // Left accent bar makes each result row visually distinct.
-    let accent = CreateSolidBrush(if selected {
-        rgb(34, 102, 204)
-    } else if DARK_THEME.load(Ordering::SeqCst) {
-        rgb(58, 84, 120)
-    } else {
-        rgb(150, 184, 224)
-    });
-    let mut bar = Rect {
-        left: rect.left,
-        top: rect.top,
-        right: rect.left + 4,
-        bottom: rect.bottom,
-    };
-    FillRect(hdc, &bar, accent);
-    DeleteObject(accent);
-    bar.left = rect.left + 4;
-    bar.right = rect.right;
-    let divider_color = if selected {
-        rgb(120, 160, 210)
-    } else if DARK_THEME.load(Ordering::SeqCst) {
-        rgb(48, 53, 60)
-    } else {
-        rgb(216, 226, 238)
-    };
-    bar.bottom = rect.top + 1;
-    let divider = CreateSolidBrush(divider_color);
-    FillRect(hdc, &bar, divider);
-    DeleteObject(divider);
+
+    if selected {
+        let pen = CreatePen(PS_SOLID, 1, rgb(34, 102, 204));
+        let old_pen = SelectObject(hdc, pen);
+        let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+        RoundRect(hdc, card.left, card.top, card.right, card.bottom, 10, 10);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        DeleteObject(pen);
+    }
     SetBkMode(hdc, 1);
 
     let mut buffer = [0u16; 1024];
@@ -682,7 +695,7 @@ unsafe fn draw_result_item(kind: i32, item: &DrawItemStruct) {
     SetTextColor(hdc, theme_text_color());
     let (primary, secondary) = if kind == MODE_STAFF {
         (
-            format!("工号：{}    姓名：{}", code, head),
+            format!("{}    {}", head, code),
             format!("科室：{}", department),
         )
     } else {
@@ -694,10 +707,10 @@ unsafe fn draw_result_item(kind: i32, item: &DrawItemStruct) {
         (primary, format!("检验室：{}    模板：{}", department, template))
     };
     let mut first_rect = Rect {
-        left: rect.left + 12,
-        top: rect.top + 5,
-        right: rect.right - 10,
-        bottom: rect.top + 27,
+        left: card.left + 12,
+        top: card.top + 6,
+        right: card.right - 10,
+        bottom: card.top + 28,
     };
     DrawTextW(
         hdc,
@@ -709,10 +722,10 @@ unsafe fn draw_result_item(kind: i32, item: &DrawItemStruct) {
 
     SetTextColor(hdc, theme_secondary_text_color());
     let mut second_rect = Rect {
-        left: rect.left + 12,
-        top: rect.top + 29,
-        right: rect.right - 10,
-        bottom: rect.top + 51,
+        left: card.left + 12,
+        top: card.top + 30,
+        right: card.right - 10,
+        bottom: card.top + 52,
     };
     DrawTextW(
         hdc,
@@ -721,6 +734,16 @@ unsafe fn draw_result_item(kind: i32, item: &DrawItemStruct) {
         &mut second_rect,
         DT_SINGLELINE | DT_END_ELLIPSIS,
     );
+}
+
+unsafe fn apply_panel_region(hwnd: Hwnd, width: i32, height: i32) {
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let region = CreateRoundRectRgn(0, 0, width + 1, height + 1, PANEL_RADIUS, PANEL_RADIUS);
+    if region != 0 {
+        SetWindowRgn(hwnd, region, 1);
+    }
 }
 
 unsafe fn search_panel_proc(
@@ -733,7 +756,11 @@ unsafe fn search_panel_proc(
     let ui = &mut *ui_for(kind);
     match msg {
         WM_CREATE => {
-            ui.input = edit_box(hwnd, ID_SEARCH_INPUT, 16, 56, 446, 34);
+            let mut client = Rect::default();
+            GetClientRect(hwnd, &mut client);
+            apply_panel_region(hwnd, client.right, client.bottom);
+
+            ui.input = edit_box(hwnd, ID_SEARCH_INPUT, 24, 76, 420, 36);
             apply_font(ui.input, MAIN_FONT);
             let subclass_data = ((hwnd as u64) << 32) | (kind as u64);
             SetWindowSubclass(
@@ -742,20 +769,20 @@ unsafe fn search_panel_proc(
                 ID_SEARCH_INPUT as usize,
                 subclass_data as usize,
             );
-            button(hwnd, ID_SEARCH_RUN, "搜索", 472, 56, 58, 34);
-            button(hwnd, ID_SEARCH_CLEAR, "清空", 536, 56, 68, 34);
-            button(hwnd, ID_SEARCH_RELOAD, "重载", 16, 100, 58, 26);
-            button(hwnd, ID_SEARCH_CLOSE, "收起", 536, 100, 68, 26);
-            ui.status = note_label(hwnd, "", 84, 104, 442, 22);
+            button(hwnd, ID_SEARCH_RUN, "搜索", 456, 76, 100, 36);
+            button(hwnd, ID_SEARCH_CLEAR, "清空", 448, 122, 56, 22);
+            button(hwnd, ID_SEARCH_RELOAD, "重载", 512, 122, 56, 22);
+            button(hwnd, ID_SEARCH_CLOSE, "×", 572, 14, 28, 28);
+            ui.status = note_label(hwnd, "", 24, 122, 412, 22);
             ui.list = CreateWindowExW(
                 0,
                 wide("LISTBOX").as_ptr(),
                 wide("").as_ptr(),
-                WS_CHILD | WS_VISIBLE | WS_VSCROLL | WS_BORDER
+                WS_CHILD | WS_VISIBLE | WS_VSCROLL
                     | LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS | LBS_NOINTEGRALHEIGHT,
-                16,
-                134,
-                578,
+                24,
+                152,
+                572,
                 400,
                 hwnd,
                 ID_SEARCH_LIST as Hmenu,
@@ -765,19 +792,19 @@ unsafe fn search_panel_proc(
             SendMessageW(ui.list, LB_SETITEMHEIGHT, 0, RESULT_ROW_H as Lparam);
             apply_font(ui.list, NOTE_FONT);
             let caption = if kind == MODE_STAFF { "人员查询" } else { "项目检索" };
-            ui.title = label(hwnd, caption, 16, 14, 160, 28, true);
+            ui.title = label(hwnd, caption, 24, 14, 200, 28, true);
             apply_font(ui.title, TITLE_FONT);
             ui.hint = note_label(
                 hwnd,
                 if kind == MODE_STAFF {
-                    "输入姓名或工号，回车或点击搜索"
+                    "姓名 / 工号"
                 } else {
-                    "项目 / 拼音 / 代码 / 检验室 / 模板，回车搜索"
+                    "项目 / 拼音 / 代码"
                 },
-                16,
-                40,
-                578,
-                14,
+                24,
+                44,
+                360,
+                18,
             );
             set_panel_status(kind);
             0
@@ -800,14 +827,7 @@ unsafe fn search_panel_proc(
                 ID_SEARCH_RELOAD => {
                     KillTimer(hwnd, ID_SEARCH_DEBOUNCE as usize);
                     run_search(kind, true);
-                    set_label_text(
-                        ui.status,
-                        if kind == MODE_STAFF {
-                            "人员名单已重新载入。"
-                        } else {
-                            "索引已重新载入。"
-                        },
-                    );
+                    set_label_text(ui.status, "已重载");
                 }
                 ID_SEARCH_INPUT if code == EN_CHANGE => {
                     // Coalesce rapid keystrokes into one search.
@@ -849,7 +869,10 @@ unsafe fn search_panel_proc(
                 draw_result_item(kind, &*draw);
                 return 1;
             }
-            DefWindowProcW(hwnd, msg, w_param, l_param)
+            // Owner-draw buttons in this panel must be painted by the panel
+            // itself; otherwise they exist as HWNDs but render invisible.
+            draw_owner_button(l_param as *const DrawItemStruct);
+            1
         }
         WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
             apply_control_theme_to_dc(w_param as Hdc);
@@ -864,17 +887,58 @@ unsafe fn search_panel_proc(
             theme_brush() as Lresult
         }
         WM_ERASEBKGND => {
+            let hdc = w_param as Hdc;
             let mut rect = Rect::default();
             GetClientRect(hwnd, &mut rect);
-            FillRect(w_param as Hdc, &rect, theme_brush());
+            let bg = CreateSolidBrush(theme_bg_color());
+            FillRect(hdc, &rect, bg);
+            DeleteObject(bg);
+
+            let border_color = if DARK_THEME.load(Ordering::SeqCst) {
+                rgb(64, 70, 78)
+            } else {
+                rgb(224, 229, 235)
+            };
+            let pen = CreatePen(PS_SOLID, 1, border_color);
+            let old_pen = SelectObject(hdc, pen);
+            let old_brush = SelectObject(hdc, GetStockObject(NULL_BRUSH));
+            RoundRect(
+                hdc,
+                rect.left,
+                rect.top,
+                rect.right - 1,
+                rect.bottom - 1,
+                PANEL_RADIUS,
+                PANEL_RADIUS,
+            );
+            SelectObject(hdc, old_brush);
+            SelectObject(hdc, old_pen);
+            DeleteObject(pen);
             1
         }
         WM_SIZE => {
+            let width = loword(l_param as u32) as i32;
             let height = hiword(l_param as u32) as i32;
-            if ui.list != 0 && height > 160 {
-                MoveWindow(ui.list, 16, 134, 578, height - 150, 1);
+            apply_panel_region(hwnd, width, height);
+            if ui.list != 0 && height > 180 {
+                MoveWindow(ui.list, 24, 152, 572, height - 168, 1);
             }
             0
+        }
+        WM_NCHITTEST => {
+            // Let the user drag the panel by its empty top strip, but keep the
+            // close button and all child controls clickable.
+            let screen_x = ((l_param as i32) << 16) >> 16;
+            let screen_y = (l_param as i32) >> 16;
+            let mut rect = Rect::default();
+            if GetWindowRect(hwnd, &mut rect) != 0
+                && screen_y >= rect.top
+                && screen_y <= rect.top + 52
+                && screen_x <= rect.right - 40
+            {
+                return HTCAPTION;
+            }
+            DefWindowProcW(hwnd, msg, w_param, l_param)
         }
         WM_CLOSE => {
             hide_panel_and_restore_dock(kind);

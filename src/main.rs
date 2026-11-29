@@ -381,6 +381,14 @@ static CLINICAL_PATH_SPEED_2160: AtomicUsize = AtomicUsize::new(3);
 static SETTINGS_API_MODE_CHECKED: AtomicBool = AtomicBool::new(false);
 static API_DOC_GENERATED_MASK: AtomicU32 = AtomicU32::new(0);
 static API_CONTEXT_DOC_INDEX: AtomicI32 = AtomicI32::new(-1);
+// Generic toggle state for buttons that open/close a companion panel.
+// Future panel buttons only need to be registered here and added to
+// is_toggle_button_id(); theme drawing and click handling are shared.
+pub static TOGGLE_ACTIVE_ID: AtomicI32 = AtomicI32::new(0);
+const TOGGLE_BUTTON_LIMIT: usize = 16;
+static mut TOGGLE_BUTTON_IDS: [i32; TOGGLE_BUTTON_LIMIT] = [0; TOGGLE_BUTTON_LIMIT];
+static mut TOGGLE_BUTTON_HWNS: [Hwnd; TOGGLE_BUTTON_LIMIT] = [0; TOGGLE_BUTTON_LIMIT];
+static mut TOGGLE_BUTTON_COUNT: usize = 0;
 static mut KEYBOARD_HOOK: Hhook = 0;
 static mut MAIN_FONT: Hfont = 0;
 static mut TITLE_FONT: Hfont = 0;
@@ -1692,7 +1700,7 @@ extern "system" fn settings_window_proc(
 unsafe fn handle_command(id: i32) {
     match id {
         ID_SEARCH_PANEL => {
-            show_search_panel();
+            toggle_lab_search_panel();
             return;
         }
         ID_SETTINGS_OPEN_MAIN => {
@@ -1892,7 +1900,7 @@ unsafe fn handle_command(id: i32) {
             return;
         }
         ID_ACCOUNT_QUERY => {
-            show_staff_search_panel();
+            toggle_staff_search_panel();
             return;
         }
         ID_ACCOUNT_DIALOG_CLOSE => {
@@ -2184,6 +2192,13 @@ unsafe fn get_window_text(hwnd: Hwnd) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn toggle_button_ids_cover_query_entries() {
+        assert!(is_toggle_button_id(ID_ACCOUNT_QUERY));
+        assert!(is_toggle_button_id(ID_SEARCH_PANEL));
+        assert!(!is_toggle_button_id(ID_TAB_INFO));
+    }
 
     #[test]
     fn typing_delay_accepts_zero_and_rejects_invalid_values() {
@@ -2566,6 +2581,52 @@ unsafe fn set_status(text: &str) {
 unsafe fn apply_font(hwnd: Hwnd, font: Hfont) {
     if hwnd != 0 && font != 0 {
         SendMessageW(hwnd, WM_SETFONT, font as Wparam, 1);
+    }
+}
+
+// Shared toggle-button plumbing. A toggle button is a push button that opens
+// a companion panel; clicking it again closes the panel and removes the
+// emphasis. New panel buttons only need to be added here.
+pub fn is_toggle_button_id(id: i32) -> bool {
+    matches!(id, ID_ACCOUNT_QUERY | ID_SEARCH_PANEL)
+}
+
+pub unsafe fn register_toggle_button(id: i32, hwnd: Hwnd) {
+    if hwnd == 0 {
+        return;
+    }
+    for index in 0..TOGGLE_BUTTON_COUNT {
+        if TOGGLE_BUTTON_IDS[index] == id {
+            TOGGLE_BUTTON_HWNS[index] = hwnd;
+            return;
+        }
+    }
+    if TOGGLE_BUTTON_COUNT < TOGGLE_BUTTON_LIMIT {
+        TOGGLE_BUTTON_IDS[TOGGLE_BUTTON_COUNT] = id;
+        TOGGLE_BUTTON_HWNS[TOGGLE_BUTTON_COUNT] = hwnd;
+        TOGGLE_BUTTON_COUNT += 1;
+    }
+}
+
+unsafe fn toggle_button_hwnd(id: i32) -> Hwnd {
+    for index in 0..TOGGLE_BUTTON_COUNT {
+        if TOGGLE_BUTTON_IDS[index] == id {
+            return TOGGLE_BUTTON_HWNS[index];
+        }
+    }
+    0
+}
+
+pub unsafe fn set_toggle_active(id: i32, active: bool) {
+    if active {
+        TOGGLE_ACTIVE_ID.store(id, Ordering::SeqCst);
+    } else if TOGGLE_ACTIVE_ID.load(Ordering::SeqCst) == id {
+        TOGGLE_ACTIVE_ID.store(0, Ordering::SeqCst);
+    }
+    let hwnd = toggle_button_hwnd(id);
+    if hwnd != 0 {
+        InvalidateRect(hwnd, null(), 1);
+        UpdateWindow(hwnd);
     }
 }
 

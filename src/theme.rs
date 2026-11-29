@@ -287,6 +287,7 @@ pub unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
             || SendMessageW(item.hwnd_item, BM_GETCHECK, 0, 0) == BST_CHECKED
     };
     let is_stop = id == ID_STOP;
+    let toggle_active = TOGGLE_ACTIVE_ID.load(Ordering::SeqCst) == id;
     let is_toolbar = matches!(
         id,
         ID_DOCK_TOGGLE
@@ -296,6 +297,9 @@ pub unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
             | ID_SETTINGS_BROWSE_MEDICAL
             | ID_SETTINGS_BROWSE_ORDER
             | ID_SETTINGS_BROWSE_NURSING
+            | ID_SEARCH_CLOSE
+            | ID_SEARCH_CLEAR
+            | ID_SEARCH_RELOAD
     );
     let is_segment_option = is_settings_segment_option_id(id);
     let is_feature_toggle = id == ID_CLIPBOARD_AUTO
@@ -308,9 +312,12 @@ pub unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
         return;
     }
 
-    let primary = matches!(id, ID_SHORTCUT_CREATE_ALL | ID_SETTINGS_SAVE);
+    let primary = matches!(
+        id,
+        ID_SHORTCUT_CREATE_ALL | ID_SETTINGS_SAVE | ID_SEARCH_RUN
+    );
     let secondary = id == ID_SHORTCUT_CREATE_POSTOP;
-    let active = checked || (id == ID_DOCK_TOGGLE && DOCK_ENABLED.load(Ordering::SeqCst));
+    let active = checked || toggle_active || (id == ID_DOCK_TOGGLE && DOCK_ENABLED.load(Ordering::SeqCst));
     let (bg, border, text_color) = if is_stop {
         if dark {
             (rgb(57, 36, 40), rgb(105, 57, 65), rgb(255, 151, 155))
@@ -330,7 +337,7 @@ pub unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
         } else {
             (rgb(233, 247, 241), rgb(163, 206, 187), rgb(30, 119, 88))
         }
-    } else if (is_tab || is_toolbar) && active {
+    } else if (is_tab || is_toolbar || toggle_active) && active {
         if dark {
             (rgb(39, 58, 81), rgb(74, 108, 152), ui::accent())
         } else {

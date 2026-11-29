@@ -153,6 +153,9 @@ pub unsafe fn button(hwnd: Hwnd, id: i32, text: &str, x: i32, y: i32, w: i32, h:
     );
     apply_font(control, BUTTON_FONT);
     ui::interactive(control);
+    if is_toggle_button_id(id) {
+        register_toggle_button(id, control);
+    }
     if matches!(
         id,
         ID_SEARCH_PANEL
