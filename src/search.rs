@@ -2,6 +2,17 @@ use super::*;
 use std::sync::Arc;
 use std::sync::Mutex;
 
+#[link(name = "comctl32")]
+extern "system" {
+    fn SetWindowSubclass(
+        hwnd: Hwnd,
+        proc: Option<unsafe extern "system" fn(Hwnd, u32, Wparam, Lparam, usize, usize) -> Lresult>,
+        id: usize,
+        data: usize,
+    ) -> i32;
+    fn DefSubclassProc(hwnd: Hwnd, msg: u32, w: Wparam, l: Lparam) -> Lresult;
+}
+
 const LAB_SEARCH_WINDOW_CLASS: &str = "ResidentTyperLabSearchWindow";
 const STAFF_SEARCH_WINDOW_CLASS: &str = "ResidentTyperStaffSearchWindow";
 pub const ID_SEARCH_PANEL: i32 = 427;
@@ -487,6 +498,16 @@ unsafe fn hide_panel(kind: i32) {
     }
 }
 
+unsafe fn hide_panel_and_restore_dock(kind: i32) {
+    hide_panel(kind);
+    // Only resume auto-hide when no query panel is left open.
+    if !search_panel_visible() {
+        DOCK_SUSPEND_UNTIL_MS.store(0, Ordering::SeqCst);
+        DOCK_HIDE_DEADLINE_MS.store(0, Ordering::SeqCst);
+        update_dock_state();
+    }
+}
+
 pub unsafe fn hide_search_panel() {
     let was_visible = search_panel_visible();
     hide_panel(MODE_LAB);
@@ -714,7 +735,14 @@ unsafe fn search_panel_proc(
         WM_CREATE => {
             ui.input = edit_box(hwnd, ID_SEARCH_INPUT, 16, 56, 446, 34);
             apply_font(ui.input, MAIN_FONT);
-            button(hwnd, ID_SEARCH_RUN, "检索", 472, 56, 58, 34);
+            let subclass_data = ((hwnd as u64) << 32) | (kind as u64);
+            SetWindowSubclass(
+                ui.input,
+                Some(search_input_subclass_proc),
+                ID_SEARCH_INPUT as usize,
+                subclass_data as usize,
+            );
+            button(hwnd, ID_SEARCH_RUN, "搜索", 472, 56, 58, 34);
             button(hwnd, ID_SEARCH_CLEAR, "清空", 536, 56, 68, 34);
             button(hwnd, ID_SEARCH_RELOAD, "重载", 16, 100, 58, 26);
             button(hwnd, ID_SEARCH_CLOSE, "收起", 536, 100, 68, 26);
@@ -742,9 +770,9 @@ unsafe fn search_panel_proc(
             ui.hint = note_label(
                 hwnd,
                 if kind == MODE_STAFF {
-                    "输入姓名或工号检索全院人员"
+                    "输入姓名或工号，回车或点击搜索"
                 } else {
-                    "按项目名称 / 拼音 / 代码 / 检验室 / 模板匹配"
+                    "项目 / 拼音 / 代码 / 检验室 / 模板，回车搜索"
                 },
                 16,
                 40,
@@ -758,7 +786,7 @@ unsafe fn search_panel_proc(
             let id = loword(w_param as u32) as i32;
             let code = hiword(w_param as u32);
             match id {
-                ID_SEARCH_CLOSE => hide_panel(kind),
+                ID_SEARCH_CLOSE => hide_panel_and_restore_dock(kind),
                 ID_SEARCH_RUN => {
                     KillTimer(hwnd, ID_SEARCH_DEBOUNCE as usize);
                     run_search(kind, false);
@@ -805,10 +833,11 @@ unsafe fn search_panel_proc(
         }
         WM_KEYDOWN => {
             if w_param == VK_ESCAPE {
-                hide_panel(kind);
+                hide_panel_and_restore_dock(kind);
                 return 0;
             }
             if w_param == VK_RETURN {
+                KillTimer(hwnd, ID_SEARCH_DEBOUNCE as usize);
                 run_search(kind, false);
                 return 0;
             }
@@ -848,7 +877,7 @@ unsafe fn search_panel_proc(
             0
         }
         WM_CLOSE => {
-            hide_panel(kind);
+            hide_panel_and_restore_dock(kind);
             0
         }
         WM_DESTROY => {
@@ -862,6 +891,26 @@ unsafe fn search_panel_proc(
         }
         _ => DefWindowProcW(hwnd, msg, w_param, l_param),
     }
+}
+
+unsafe extern "system" fn search_input_subclass_proc(
+    hwnd: Hwnd,
+    msg: u32,
+    w_param: Wparam,
+    l_param: Lparam,
+    _id: usize,
+    data: usize,
+) -> Lresult {
+    // Enter is consumed by the edit control, so the parent window never sees
+    // VK_RETURN. Intercept it here and run the search for this panel.
+    if msg == WM_KEYDOWN && w_param == VK_RETURN {
+        let parent = (data >> 32) as Hwnd;
+        let kind = (data & 0xFFFF_FFFF) as i32;
+        KillTimer(parent, ID_SEARCH_DEBOUNCE as usize);
+        run_search(kind, false);
+        return 0;
+    }
+    DefSubclassProc(hwnd, msg, w_param, l_param)
 }
 
 extern "system" fn lab_search_window_proc(
