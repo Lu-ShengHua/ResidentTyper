@@ -11,6 +11,8 @@ const ID_SEARCH_CLEAR: i32 = 9302;
 const ID_SEARCH_CLOSE: i32 = 9303;
 const ID_SEARCH_LIST: i32 = 9304;
 const ID_SEARCH_RELOAD: i32 = 9306;
+const ID_SEARCH_DEBOUNCE: i32 = 9307;
+const SEARCH_DEBOUNCE_MS: u32 = 140;
 
 const SEARCH_PANEL_W: i32 = 620;
 const RESULT_ROW_H: i32 = 58;
@@ -18,6 +20,8 @@ const RESULT_ROW_H: i32 = 58;
 // LB_SETITEMHEIGHT is 0x01A0; 0x01A8 is LB_INITSTORAGE.
 const LB_RESETCONTENT: u32 = 0x0184;
 const LB_SETITEMHEIGHT: u32 = 0x01A0;
+const LB_INITSTORAGE: u32 = 0x01A8;
+const WM_SETREDRAW: u32 = 0x000B;
 const EN_CHANGE: u16 = 256;
 const VK_ESCAPE: Wparam = 0x1B;
 const VK_RETURN: Wparam = 0x0D;
@@ -29,6 +33,11 @@ const WS_BORDER: u32 = 0x00800000;
 const DT_END_ELLIPSIS: u32 = 0x00008000;
 const INDEX_FILE: &str = "项目检索索引.csv";
 const STAFF_FILE: &str = "人员名单.csv";
+// Raw data is compiled into the exe. External CSV files only override it when
+// present, so the first search never pays for disk I/O or CSV parsing.
+const BUILTIN_INDEX_CSV: &str = include_str!("../可修改文本/项目检索索引.csv");
+const BUILTIN_STAFF_CSV: &str = include_str!("../可修改文本/人员名单.csv");
+const MAX_RESULTS: usize = 500;
 const MODE_LAB: i32 = 0;
 const MODE_STAFF: i32 = 1;
 const SEP: char = '\u{1}';
@@ -38,6 +47,19 @@ pub struct StaffEntry {
     pub code: String,
     pub name: String,
     pub department: String,
+    pub search_key: String,
+}
+
+impl StaffEntry {
+    fn new(code: String, name: String, department: String) -> Self {
+        let search_key = format!("{} {}", code, name).to_lowercase();
+        StaffEntry {
+            code,
+            name,
+            department,
+            search_key,
+        }
+    }
 }
 
 static STAFF_CACHE: Mutex<Option<Arc<Vec<StaffEntry>>>> = Mutex::new(None);
@@ -51,6 +73,35 @@ pub struct IndexEntry {
     pub template: String,
     pub category1: String,
     pub category2: String,
+    pub search_key: String,
+}
+
+impl IndexEntry {
+    fn new(
+        project: String,
+        code: String,
+        pinyin: String,
+        department: String,
+        template: String,
+        category1: String,
+        category2: String,
+    ) -> Self {
+        let search_key = format!(
+            "{} {} {} {} {} {} {}",
+            project, code, pinyin, department, template, category1, category2
+        )
+        .to_lowercase();
+        IndexEntry {
+            project,
+            code,
+            pinyin,
+            department,
+            template,
+            category1,
+            category2,
+            search_key,
+        }
+    }
 }
 
 static INDEX_CACHE: Mutex<Option<Arc<Vec<IndexEntry>>>> = Mutex::new(None);
@@ -138,12 +189,9 @@ fn index_csv_path() -> PathBuf {
     data_csv_path(INDEX_FILE)
 }
 
-fn load_from_disk() -> Result<Vec<IndexEntry>, String> {
-    let path = index_csv_path();
-    let content = fs::read_to_string(&path)
-        .map_err(|error| format!("读取索引失败：{}（{}）", error, path.display()))?;
+fn parse_index_csv(content: &str) -> Vec<IndexEntry> {
     let mut entries = Vec::new();
-    for (index, line) in trim_bom(&content).lines().enumerate() {
+    for (index, line) in trim_bom(content).lines().enumerate() {
         if index == 0 || line.trim().is_empty() {
             continue;
         }
@@ -151,20 +199,31 @@ fn load_from_disk() -> Result<Vec<IndexEntry>, String> {
         if fields.len() < 8 {
             continue;
         }
-        entries.push(IndexEntry {
-            project: fields[6].clone(),
-            code: fields[5].clone(),
-            pinyin: fields[7].clone(),
-            department: fields[1].clone(),
-            template: fields[3].clone(),
-            category1: fields.get(9).cloned().unwrap_or_default(),
-            category2: fields.get(10).cloned().unwrap_or_default(),
-        });
+        entries.push(IndexEntry::new(
+            fields[6].clone(),
+            fields[5].clone(),
+            fields[7].clone(),
+            fields[1].clone(),
+            fields[3].clone(),
+            fields.get(9).cloned().unwrap_or_default(),
+            fields.get(10).cloned().unwrap_or_default(),
+        ));
     }
-    if entries.is_empty() {
-        return Err(format!("索引文件没有数据：{}", path.display()));
+    entries
+}
+
+fn load_index(force_reload: bool) -> Result<Vec<IndexEntry>, String> {
+    if force_reload {
+        let path = index_csv_path();
+        let content = fs::read_to_string(&path)
+            .map_err(|error| format!("读取索引失败：{}（{}）", error, path.display()))?;
+        let entries = parse_index_csv(&content);
+        if entries.is_empty() {
+            return Err(format!("索引文件没有数据：{}", path.display()));
+        }
+        return Ok(entries);
     }
-    Ok(entries)
+    Ok(parse_index_csv(BUILTIN_INDEX_CSV))
 }
 
 pub fn get_entries(force_reload: bool) -> Result<Arc<Vec<IndexEntry>>, String> {
@@ -172,17 +231,14 @@ pub fn get_entries(force_reload: bool) -> Result<Arc<Vec<IndexEntry>>, String> {
         .lock()
         .map_err(|_| "索引缓存访问失败".to_string())?;
     if force_reload || cache.is_none() {
-        *cache = Some(Arc::new(load_from_disk()?));
+        *cache = Some(Arc::new(load_index(force_reload)?));
     }
     Ok(cache.as_ref().unwrap().clone())
 }
 
-fn load_staff_from_disk() -> Result<Vec<StaffEntry>, String> {
-    let path = data_csv_path(STAFF_FILE);
-    let raw = fs::read_to_string(&path)
-        .map_err(|error| format!("读取人员名单失败：{}（{}）", error, path.display()))?;
+fn parse_staff_csv(content: &str) -> Vec<StaffEntry> {
     let mut entries = Vec::new();
-    for (index, line) in trim_bom(&raw).lines().enumerate() {
+    for (index, line) in trim_bom(content).lines().enumerate() {
         if index == 0 || line.trim().is_empty() {
             continue;
         }
@@ -196,16 +252,23 @@ fn load_staff_from_disk() -> Result<Vec<StaffEntry>, String> {
         if code.is_empty() && name.is_empty() {
             continue;
         }
-        entries.push(StaffEntry {
-            code,
-            name,
-            department,
-        });
+        entries.push(StaffEntry::new(code, name, department));
     }
-    if entries.is_empty() {
-        return Err(format!("人员名单没有数据：{}", path.display()));
+    entries
+}
+
+fn load_staff(force_reload: bool) -> Result<Vec<StaffEntry>, String> {
+    if force_reload {
+        let path = data_csv_path(STAFF_FILE);
+        let raw = fs::read_to_string(&path)
+            .map_err(|error| format!("读取人员名单失败：{}（{}）", error, path.display()))?;
+        let entries = parse_staff_csv(&raw);
+        if entries.is_empty() {
+            return Err(format!("人员名单没有数据：{}", path.display()));
+        }
+        return Ok(entries);
     }
-    Ok(entries)
+    Ok(parse_staff_csv(BUILTIN_STAFF_CSV))
 }
 
 pub fn get_staff_entries(force_reload: bool) -> Result<Arc<Vec<StaffEntry>>, String> {
@@ -213,52 +276,37 @@ pub fn get_staff_entries(force_reload: bool) -> Result<Arc<Vec<StaffEntry>>, Str
         .lock()
         .map_err(|_| "人员名单缓存访问失败".to_string())?;
     if force_reload || cache.is_none() {
-        *cache = Some(Arc::new(load_staff_from_disk()?));
+        *cache = Some(Arc::new(load_staff(force_reload)?));
     }
     Ok(cache.as_ref().unwrap().clone())
 }
 
-pub fn search_staff<'a>(entries: &'a [StaffEntry], query: &str) -> Vec<&'a StaffEntry> {
-    let keywords: Vec<String> = query
+fn keywords(query: &str) -> Vec<String> {
+    query
         .split_whitespace()
         .map(|word| word.to_lowercase())
-        .collect();
+        .collect()
+}
+
+pub fn search_staff<'a>(entries: &'a [StaffEntry], query: &str) -> Vec<&'a StaffEntry> {
+    let keywords = keywords(query);
     if keywords.is_empty() {
         return Vec::new();
     }
     entries
         .iter()
-        .filter(|entry| {
-            let haystack = format!("{} {}", entry.code, entry.name).to_lowercase();
-            keywords.iter().all(|word| haystack.contains(word))
-        })
+        .filter(|entry| keywords.iter().all(|word| entry.search_key.contains(word)))
         .collect()
 }
 
 pub fn search_entries<'a>(entries: &'a [IndexEntry], query: &str) -> Vec<&'a IndexEntry> {
-    let keywords: Vec<String> = query
-        .split_whitespace()
-        .map(|word| word.to_lowercase())
-        .collect();
+    let keywords = keywords(query);
     if keywords.is_empty() {
         return Vec::new();
     }
     entries
         .iter()
-        .filter(|entry| {
-            let haystack = format!(
-                "{} {} {} {} {} {} {}",
-                entry.project,
-                entry.code,
-                entry.pinyin,
-                entry.department,
-                entry.template,
-                entry.category1,
-                entry.category2
-            )
-            .to_lowercase();
-            keywords.iter().all(|word| haystack.contains(word))
-        })
+        .filter(|entry| keywords.iter().all(|word| entry.search_key.contains(word)))
         .collect()
 }
 
@@ -454,13 +502,18 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
     if ui.list == 0 {
         return;
     }
-    SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
     let query = read_edit_text(ui.input);
     if query.trim().is_empty() {
+        SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
         set_panel_status(kind);
         InvalidateRect(ui.list, null(), 1);
         return;
     }
+
+    // Build all rows before touching the list control; keep the list frozen
+    // while clearing and refilling so hundreds of rows do not repaint one by one.
+    let mut lines: Vec<String> = Vec::new();
+    let summary: String;
     if kind == MODE_STAFF {
         let entries = match get_staff_entries(force_reload) {
             Ok(entries) => entries,
@@ -471,21 +524,26 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
         };
         let matches = search_staff(&entries, &query);
         if matches.is_empty() {
+            SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
             set_label_text(ui.status, "未找到对应人员，试试姓名或工号。");
             return;
         }
-        for entry in &matches {
-            let line = format!(
+        for entry in matches.iter().take(MAX_RESULTS) {
+            lines.push(format!(
                 "{}{}{}{}{}",
                 entry.name, SEP, entry.code, SEP, entry.department
-            );
-            SendMessageW(ui.list, LB_ADDSTRING, 0, wide(&line).as_ptr() as Lparam);
+            ));
         }
-        SendMessageW(ui.list, LB_SETCURSEL, 0, 0);
-        set_label_text(
-            ui.status,
-            &format!("共 {} 人 · 关键字：{}", matches.len(), query.trim()),
-        );
+        summary = if matches.len() > MAX_RESULTS {
+            format!(
+                "共 {} 人 · 显示前 {} 人 · 关键字：{}",
+                matches.len(),
+                MAX_RESULTS,
+                query.trim()
+            )
+        } else {
+            format!("共 {} 人 · 关键字：{}", matches.len(), query.trim())
+        };
     } else {
         let entries = match get_entries(force_reload) {
             Ok(entries) => entries,
@@ -496,22 +554,42 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
         };
         let matches = search_entries(&entries, &query);
         if matches.is_empty() {
+            SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
             set_label_text(ui.status, "未找到匹配项目，试试减少关键字。");
             return;
         }
-        for entry in &matches {
-            let line = format!(
+        for entry in matches.iter().take(MAX_RESULTS) {
+            lines.push(format!(
                 "{}{}{}{}{}{}{}",
                 entry.project, SEP, entry.code, SEP, entry.department, SEP, entry.template
-            );
-            SendMessageW(ui.list, LB_ADDSTRING, 0, wide(&line).as_ptr() as Lparam);
+            ));
         }
-        SendMessageW(ui.list, LB_SETCURSEL, 0, 0);
-        set_label_text(
-            ui.status,
-            &format!("共 {} 条结果 · 关键字：{}", matches.len(), query.trim()),
-        );
+        summary = if matches.len() > MAX_RESULTS {
+            format!(
+                "共 {} 条结果 · 显示前 {} 条 · 关键字：{}",
+                matches.len(),
+                MAX_RESULTS,
+                query.trim()
+            )
+        } else {
+            format!("共 {} 条结果 · 关键字：{}", matches.len(), query.trim())
+        };
     }
+
+    SendMessageW(ui.list, WM_SETREDRAW, 0, 0);
+    SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
+    SendMessageW(
+        ui.list,
+        LB_INITSTORAGE,
+        lines.len() as Wparam,
+        (lines.len() * 96) as Lparam,
+    );
+    for line in &lines {
+        SendMessageW(ui.list, LB_ADDSTRING, 0, wide(line).as_ptr() as Lparam);
+    }
+    SendMessageW(ui.list, LB_SETCURSEL, 0, 0);
+    SendMessageW(ui.list, WM_SETREDRAW, 1, 0);
+    set_label_text(ui.status, &summary);
     InvalidateRect(ui.list, null(), 1);
     UpdateWindow(ui.list);
 }
@@ -520,13 +598,47 @@ unsafe fn draw_result_item(kind: i32, item: &DrawItemStruct) {
     let hdc = item.hdc;
     let rect = item.rc_item;
     let selected = (item.item_state & ODS_SELECTED) != 0;
-    let brush = CreateSolidBrush(if selected {
+    let row_color = if selected {
         theme_control_color()
-    } else {
+    } else if item.item_id % 2 == 0 {
         theme_bg_color()
-    });
+    } else if DARK_THEME.load(Ordering::SeqCst) {
+        rgb(34, 38, 43)
+    } else {
+        rgb(238, 243, 249)
+    };
+    let brush = CreateSolidBrush(row_color);
     FillRect(hdc, &rect, brush);
     DeleteObject(brush);
+    // Left accent bar makes each result row visually distinct.
+    let accent = CreateSolidBrush(if selected {
+        rgb(34, 102, 204)
+    } else if DARK_THEME.load(Ordering::SeqCst) {
+        rgb(58, 84, 120)
+    } else {
+        rgb(150, 184, 224)
+    });
+    let mut bar = Rect {
+        left: rect.left,
+        top: rect.top,
+        right: rect.left + 4,
+        bottom: rect.bottom,
+    };
+    FillRect(hdc, &bar, accent);
+    DeleteObject(accent);
+    bar.left = rect.left + 4;
+    bar.right = rect.right;
+    let divider_color = if selected {
+        rgb(120, 160, 210)
+    } else if DARK_THEME.load(Ordering::SeqCst) {
+        rgb(48, 53, 60)
+    } else {
+        rgb(216, 226, 238)
+    };
+    bar.bottom = rect.top + 1;
+    let divider = CreateSolidBrush(divider_color);
+    FillRect(hdc, &bar, divider);
+    DeleteObject(divider);
     SetBkMode(hdc, 1);
 
     let mut buffer = [0u16; 1024];
@@ -647,13 +759,18 @@ unsafe fn search_panel_proc(
             let code = hiword(w_param as u32);
             match id {
                 ID_SEARCH_CLOSE => hide_panel(kind),
-                ID_SEARCH_RUN => run_search(kind, false),
+                ID_SEARCH_RUN => {
+                    KillTimer(hwnd, ID_SEARCH_DEBOUNCE as usize);
+                    run_search(kind, false);
+                }
                 ID_SEARCH_CLEAR => {
+                    KillTimer(hwnd, ID_SEARCH_DEBOUNCE as usize);
                     SetWindowTextW(ui.input, wide("").as_ptr());
                     run_search(kind, false);
                     SetFocus(ui.input);
                 }
                 ID_SEARCH_RELOAD => {
+                    KillTimer(hwnd, ID_SEARCH_DEBOUNCE as usize);
                     run_search(kind, true);
                     set_label_text(
                         ui.status,
@@ -664,10 +781,27 @@ unsafe fn search_panel_proc(
                         },
                     );
                 }
-                ID_SEARCH_INPUT if code == EN_CHANGE => run_search(kind, false),
+                ID_SEARCH_INPUT if code == EN_CHANGE => {
+                    // Coalesce rapid keystrokes into one search.
+                    KillTimer(hwnd, ID_SEARCH_DEBOUNCE as usize);
+                    SetTimer(
+                        hwnd,
+                        ID_SEARCH_DEBOUNCE as usize,
+                        SEARCH_DEBOUNCE_MS,
+                        null_mut(),
+                    );
+                }
                 _ => {}
             }
             0
+        }
+        WM_TIMER => {
+            if w_param as i32 == ID_SEARCH_DEBOUNCE {
+                KillTimer(hwnd, ID_SEARCH_DEBOUNCE as usize);
+                run_search(kind, false);
+                return 0;
+            }
+            DefWindowProcW(hwnd, msg, w_param, l_param)
         }
         WM_KEYDOWN => {
             if w_param == VK_ESCAPE {
@@ -754,33 +888,33 @@ mod tests {
 
     fn sample() -> Vec<IndexEntry> {
         vec![
-            IndexEntry {
-                project: "肌钙蛋白I测定".into(),
-                code: "305024".into(),
-                pinyin: "QXJGDBIC".into(),
-                department: "CCU".into(),
-                template: "心梗三项".into(),
-                category1: "CCU".into(),
-                category2: "心梗三项".into(),
-            },
-            IndexEntry {
-                project: "乳酸(LA)测定(CCU)".into(),
-                code: "CEGA800005".into(),
-                pinyin: "RSLACDCC".into(),
-                department: "CCU".into(),
-                template: "CCU血气分析".into(),
-                category1: "CCU".into(),
-                category2: "CCU血气分析".into(),
-            },
-            IndexEntry {
-                project: "B型钠酸肽(BNP)".into(),
-                code: "W307020060".into(),
-                pinyin: "BXNSTBNP".into(),
-                department: "急诊".into(),
-                template: "B型钠酸肽(BNP)".into(),
-                category1: "急诊".into(),
-                category2: "B型钠酸肽(BNP)".into(),
-            },
+            IndexEntry::new(
+                "肌钙蛋白I测定".into(),
+                "305024".into(),
+                "QXJGDBIC".into(),
+                "CCU".into(),
+                "心梗三项".into(),
+                "CCU".into(),
+                "心梗三项".into(),
+            ),
+            IndexEntry::new(
+                "乳酸(LA)测定(CCU)".into(),
+                "CEGA800005".into(),
+                "RSLACDCC".into(),
+                "CCU".into(),
+                "CCU血气分析".into(),
+                "CCU".into(),
+                "CCU血气分析".into(),
+            ),
+            IndexEntry::new(
+                "B型钠酸肽(BNP)".into(),
+                "W307020060".into(),
+                "BXNSTBNP".into(),
+                "急诊".into(),
+                "B型钠酸肽(BNP)".into(),
+                "急诊".into(),
+                "B型钠酸肽(BNP)".into(),
+            ),
         ]
     }
 
@@ -821,6 +955,16 @@ mod tests {
     }
 
     #[test]
+    fn builtin_datasets_parse_without_disk_access() {
+        let labs = parse_index_csv(BUILTIN_INDEX_CSV);
+        let staff = parse_staff_csv(BUILTIN_STAFF_CSV);
+        assert!(labs.len() > 5000);
+        assert!(staff.len() > 3000);
+        assert!(labs.iter().all(|entry| !entry.search_key.is_empty()));
+        assert!(staff.iter().all(|entry| !entry.search_key.is_empty()));
+    }
+
+    #[test]
     fn listbox_message_constants_are_correct() {
         // These two were historically swapped with LB_GETITEMHEIGHT / LB_INITSTORAGE,
         // which broke result clearing and row height at the same time.
@@ -838,21 +982,9 @@ mod tests {
 
     fn staff_sample() -> Vec<StaffEntry> {
         vec![
-            StaffEntry {
-                code: "Y00006".into(),
-                name: "姜文".into(),
-                department: "北楼急诊室".into(),
-            },
-            StaffEntry {
-                code: "Y00023".into(),
-                name: "王家惠".into(),
-                department: "北楼".into(),
-            },
-            StaffEntry {
-                code: "Y02482".into(),
-                name: "吴国举".into(),
-                department: "普通外科".into(),
-            },
+            StaffEntry::new("Y00006".into(), "姜文".into(), "北楼急诊室".into()),
+            StaffEntry::new("Y00023".into(), "王家惠".into(), "北楼".into()),
+            StaffEntry::new("Y02482".into(), "吴国举".into(), "普通外科".into()),
         ]
     }
 
