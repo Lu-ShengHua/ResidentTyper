@@ -23,7 +23,20 @@ const LBS_HASSTRINGS: u32 = 0x0040;
 const LBS_NOINTEGRALHEIGHT: u32 = 0x0100;
 const WS_BORDER: u32 = 0x00800000;
 const INDEX_FILE: &str = "项目检索索引.csv";
+const STAFF_FILE: &str = "人员名单.csv";
+const MODE_LAB: i32 = 0;
+const MODE_STAFF: i32 = 1;
+static SEARCH_MODE: AtomicI32 = AtomicI32::new(MODE_LAB);
 const SEP: char = '\u{1}';
+
+#[derive(Clone, Debug)]
+pub struct StaffEntry {
+    pub code: String,
+    pub name: String,
+    pub department: String,
+}
+
+static STAFF_CACHE: Mutex<Option<Arc<Vec<StaffEntry>>>> = Mutex::new(None);
 
 #[derive(Clone, Debug)]
 pub struct IndexEntry {
@@ -44,6 +57,8 @@ struct SearchUi {
     input: Hwnd,
     list: Hwnd,
     status: Hwnd,
+    hint: Hwnd,
+    title: Hwnd,
 }
 
 static mut SEARCH_UI: SearchUi = SearchUi {
@@ -51,7 +66,13 @@ static mut SEARCH_UI: SearchUi = SearchUi {
     input: 0,
     list: 0,
     status: 0,
+    hint: 0,
+    title: 0,
 };
+
+fn trim_bom(value: &str) -> &str {
+    value.strip_prefix('\u{feff}').unwrap_or(value)
+}
 
 pub fn parse_csv_line(line: &str) -> Vec<String> {
     let mut fields = Vec::new();
@@ -130,6 +151,80 @@ pub fn get_entries(force_reload: bool) -> Result<Arc<Vec<IndexEntry>>, String> {
         *cache = Some(Arc::new(load_from_disk()?));
     }
     Ok(cache.as_ref().unwrap().clone())
+}
+
+fn staff_csv_path() -> PathBuf {
+    let configured = editable_text_path(STAFF_FILE);
+    if configured.exists() {
+        return configured;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let beside_exe = parent.join(STAFF_FILE);
+            if beside_exe.exists() {
+                return beside_exe;
+            }
+        }
+    }
+    configured
+}
+
+fn load_staff_from_disk() -> Result<Vec<StaffEntry>, String> {
+    let path = staff_csv_path();
+    let raw = fs::read_to_string(&path)
+        .map_err(|error| format!("读取人员名单失败：{}（{}）", error, path.display()))?;
+    let mut entries = Vec::new();
+    for (index, line) in trim_bom(&raw).lines().enumerate() {
+        if index == 0 || line.trim().is_empty() {
+            continue;
+        }
+        let fields = parse_csv_line(line);
+        if fields.len() < 6 {
+            continue;
+        }
+        let code = fields[0].clone();
+        let name = fields[2].clone();
+        let department = fields[5].clone();
+        if code.is_empty() && name.is_empty() {
+            continue;
+        }
+        entries.push(StaffEntry {
+            code,
+            name,
+            department,
+        });
+    }
+    if entries.is_empty() {
+        return Err(format!("人员名单没有数据：{}", path.display()));
+    }
+    Ok(entries)
+}
+
+pub fn get_staff_entries(force_reload: bool) -> Result<Arc<Vec<StaffEntry>>, String> {
+    let mut cache = STAFF_CACHE
+        .lock()
+        .map_err(|_| "人员名单缓存访问失败".to_string())?;
+    if force_reload || cache.is_none() {
+        *cache = Some(Arc::new(load_staff_from_disk()?));
+    }
+    Ok(cache.as_ref().unwrap().clone())
+}
+
+pub fn search_staff<'a>(entries: &'a [StaffEntry], query: &str) -> Vec<&'a StaffEntry> {
+    let keywords: Vec<String> = query
+        .split_whitespace()
+        .map(|word| word.to_lowercase())
+        .collect();
+    if keywords.is_empty() {
+        return Vec::new();
+    }
+    entries
+        .iter()
+        .filter(|entry| {
+            let haystack = format!("{} {}", entry.code, entry.name).to_lowercase();
+            keywords.iter().all(|word| haystack.contains(word))
+        })
+        .collect()
 }
 
 pub fn search_entries<'a>(entries: &'a [IndexEntry], query: &str) -> Vec<&'a IndexEntry> {
@@ -219,14 +314,46 @@ pub unsafe fn sync_search_panel_position() {
     );
 }
 
+fn is_staff_mode() -> bool {
+    SEARCH_MODE.load(Ordering::SeqCst) == MODE_STAFF
+}
+
 pub unsafe fn show_search_panel() {
+    show_search_panel_with_mode(MODE_LAB);
+}
+
+pub unsafe fn show_staff_search_panel() {
+    show_search_panel_with_mode(MODE_STAFF);
+}
+
+unsafe fn update_panel_caption() {
+    let title = if is_staff_mode() { "人员查询" } else { "项目检索" };
+    let hint = if is_staff_mode() {
+        "输入姓名或工号检索全院人员"
+    } else {
+        "按项目名称 / 拼音 / 代码 / 检验室 / 模板匹配"
+    };
+    if SEARCH_UI.title != 0 {
+        SetWindowTextW(SEARCH_UI.title, wide(title).as_ptr());
+    }
+    if SEARCH_UI.hint != 0 {
+        SetWindowTextW(SEARCH_UI.hint, wide(hint).as_ptr());
+    }
+    if SEARCH_UI.hwnd != 0 {
+        SetWindowTextW(SEARCH_UI.hwnd, wide(title).as_ptr());
+    }
+}
+
+unsafe fn show_search_panel_with_mode(mode: i32) {
+    SEARCH_MODE.store(mode, Ordering::SeqCst);
     if SEARCH_UI.hwnd == 0 {
         let h_instance = GetModuleHandleW(null());
         register_search_class(h_instance);
+        let caption = if is_staff_mode() { "人员查询" } else { "项目检索" };
         let hwnd = CreateWindowExW(
             WS_EX_TOPMOST | WS_EX_TOOLWINDOW,
             wide(SEARCH_WINDOW_CLASS).as_ptr(),
-            wide("项目检索").as_ptr(),
+            wide(caption).as_ptr(),
             WS_OVERLAPPEDWINDOW & !0x00010000,
             0,
             0,
@@ -238,7 +365,20 @@ pub unsafe fn show_search_panel() {
             null_mut(),
         );
         SEARCH_UI.hwnd = hwnd;
+    } else {
+        update_panel_caption();
     }
+    if SEARCH_UI.input != 0 {
+        SetWindowTextW(SEARCH_UI.input, wide("").as_ptr());
+    }
+    if SEARCH_UI.list != 0 {
+        SendMessageW(SEARCH_UI.list, LB_RESETCONTENT, 0, 0);
+    }
+    set_status_text(if is_staff_mode() {
+        "输入姓名或工号，空格分隔多个条件。"
+    } else {
+        "输入项目名称关键字，空格分隔多个条件。"
+    });
     suspend_docking_after_selection();
     sync_search_panel_position();
     ShowWindow(SEARCH_UI.hwnd, SW_SHOW);
@@ -276,7 +416,40 @@ pub unsafe fn run_search(force_reload: bool) {
     SendMessageW(SEARCH_UI.list, LB_RESETCONTENT, 0, 0);
     let query = read_edit_text(SEARCH_UI.input);
     if query.trim().is_empty() {
-        set_status_text("输入项目名称关键字，空格分隔多个条件。");
+        set_status_text(if is_staff_mode() {
+            "输入姓名或工号，空格分隔多个条件。"
+        } else {
+            "输入项目名称关键字，空格分隔多个条件。"
+        });
+        return;
+    }
+    if is_staff_mode() {
+        let entries = match get_staff_entries(force_reload) {
+            Ok(entries) => entries,
+            Err(error) => {
+                set_status_text(&error);
+                return;
+            }
+        };
+        let matches = search_staff(&entries, &query);
+        if matches.is_empty() {
+            set_status_text("未找到对应人员，试试姓名或工号。");
+            return;
+        }
+        for entry in &matches {
+            let line = format!(
+                "{}{}{}{}{}",
+                entry.name, SEP, entry.code, SEP, entry.department
+            );
+            SendMessageW(
+                SEARCH_UI.list,
+                LB_ADDSTRING,
+                0,
+                wide(&line).as_ptr() as Lparam,
+            );
+        }
+        SendMessageW(SEARCH_UI.list, LB_SETCURSEL, 0, 0);
+        set_status_text(&format!("共 {} 人 · 关键字：{}", matches.len(), query.trim()));
         return;
     }
     let entries = match get_entries(force_reload) {
@@ -336,16 +509,18 @@ unsafe fn draw_result_item(item: &DrawItemStruct) {
         .trim_end_matches('\0')
         .to_string();
     let parts: Vec<&str> = text.split(SEP).collect();
-    let project = parts.first().copied().unwrap_or("");
+    let head = parts.first().copied().unwrap_or("");
     let code = parts.get(1).copied().unwrap_or("");
     let department = parts.get(2).copied().unwrap_or("");
     let template = parts.get(3).copied().unwrap_or("");
 
     SetTextColor(hdc, theme_text_color());
-    let primary = if code.is_empty() {
-        project.to_string()
+    let primary = if is_staff_mode() {
+        format!("工号：{}  姓名：{}", code, head)
+    } else if code.is_empty() {
+        head.to_string()
     } else {
-        format!("{}  [{}]", project, code)
+        format!("{}  [{}]", head, code)
     };
     let mut first = Rect {
         left: rect.left + 12,
@@ -356,7 +531,11 @@ unsafe fn draw_result_item(item: &DrawItemStruct) {
     DrawTextW(hdc, wide(&primary).as_ptr(), -1, &mut first, DT_SINGLELINE);
 
     SetTextColor(hdc, theme_secondary_text_color());
-    let secondary = format!("检验室：{}    模板：{}", department, template);
+    let secondary = if is_staff_mode() {
+        format!("科室：{}", department)
+    } else {
+        format!("检验室：{}    模板：{}", department, template)
+    };
     let mut second = Rect {
         left: rect.left + 12,
         top: rect.top + 23,
@@ -381,7 +560,18 @@ extern "system" fn search_window_proc(
                 button(hwnd, ID_SEARCH_CLEAR, "清空", 386, 56, 58, 34);
                 button(hwnd, ID_SEARCH_RELOAD, "重载", 16, 100, 58, 26);
                 button(hwnd, ID_SEARCH_CLOSE, "收起", 386, 100, 58, 26);
-                SEARCH_UI.status = note_label(hwnd, "输入项目名称关键字，空格分隔多个条件。", 84, 104, 292, 22);
+                SEARCH_UI.status = note_label(
+                    hwnd,
+                    if is_staff_mode() {
+                        "输入姓名或工号，空格分隔多个条件。"
+                    } else {
+                        "输入项目名称关键字，空格分隔多个条件。"
+                    },
+                    84,
+                    104,
+                    292,
+                    22,
+                );
                 SEARCH_UI.list = CreateWindowExW(
                     0,
                     wide("LISTBOX").as_ptr(),
@@ -399,9 +589,21 @@ extern "system" fn search_window_proc(
                 );
                 SendMessageW(SEARCH_UI.list, LB_SETITEMHEIGHT, 0, 46);
                 apply_font(SEARCH_UI.list, NOTE_FONT);
-                let title = label(hwnd, "项目检索", 16, 14, 160, 28, true);
-                apply_font(title, TITLE_FONT);
-                note_label(hwnd, "按项目名称 / 拼音 / 代码 / 检验室 / 模板匹配", 16, 40, 428, 14);
+                let caption = if is_staff_mode() { "人员查询" } else { "项目检索" };
+                SEARCH_UI.title = label(hwnd, caption, 16, 14, 160, 28, true);
+                apply_font(SEARCH_UI.title, TITLE_FONT);
+                SEARCH_UI.hint = note_label(
+                    hwnd,
+                    if is_staff_mode() {
+                        "输入姓名或工号检索全院人员"
+                    } else {
+                        "按项目名称 / 拼音 / 代码 / 检验室 / 模板匹配"
+                    },
+                    16,
+                    40,
+                    428,
+                    14,
+                );
                 0
             }
             WM_COMMAND => {
@@ -417,7 +619,11 @@ extern "system" fn search_window_proc(
                     }
                     ID_SEARCH_RELOAD => {
                         run_search(true);
-                        set_status_text("索引已重新载入。");
+                        set_status_text(if is_staff_mode() {
+                            "人员名单已重新载入。"
+                        } else {
+                            "索引已重新载入。"
+                        });
                     }
                     ID_SEARCH_INPUT if code == EN_CHANGE => run_search(false),
                     _ => {}
@@ -477,6 +683,8 @@ extern "system" fn search_window_proc(
                 SEARCH_UI.input = 0;
                 SEARCH_UI.list = 0;
                 SEARCH_UI.status = 0;
+                SEARCH_UI.hint = 0;
+                SEARCH_UI.title = 0;
                 0
             }
             _ => DefWindowProcW(hwnd, msg, w_param, l_param),
@@ -554,5 +762,51 @@ mod tests {
         let fields = parse_csv_line("检验,CCU,\"模板,名称\",123,代码,项目,拼音");
         assert_eq!(fields[2], "模板,名称");
         assert_eq!(fields.len(), 7);
+    }
+
+    #[test]
+    fn trim_bom_removes_only_leading_bom() {
+        assert_eq!(trim_bom("\u{feff}工号,姓名"), "工号,姓名");
+        assert_eq!(trim_bom("工号,姓名"), "工号,姓名");
+        assert_eq!(trim_bom("姓名\u{feff}"), "姓名\u{feff}");
+    }
+
+    fn staff_sample() -> Vec<StaffEntry> {
+        vec![
+            StaffEntry {
+                code: "Y00006".into(),
+                name: "姜文".into(),
+                department: "北楼急诊室".into(),
+            },
+            StaffEntry {
+                code: "Y00023".into(),
+                name: "王家惠".into(),
+                department: "北楼".into(),
+            },
+            StaffEntry {
+                code: "Y02482".into(),
+                name: "吴国菊".into(),
+                department: "神经外科".into(),
+            },
+        ]
+    }
+
+    #[test]
+    fn staff_search_matches_name_or_code() {
+        let staff = staff_sample();
+        let by_name = search_staff(&staff, "姜文");
+        assert_eq!(by_name.len(), 1);
+        assert_eq!(by_name[0].code, "Y00006");
+        let by_code = search_staff(&staff, "y00023");
+        assert_eq!(by_code.len(), 1);
+        assert_eq!(by_code[0].name, "王家惠");
+    }
+
+    #[test]
+    fn staff_search_uses_and_logic() {
+        let staff = staff_sample();
+        assert_eq!(search_staff(&staff, "Y00006 姜文").len(), 1);
+        assert!(search_staff(&staff, "Y00006 王家惠").is_empty());
+        assert!(search_staff(&staff, "   ").is_empty());
     }
 }

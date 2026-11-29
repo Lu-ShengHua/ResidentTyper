@@ -1880,7 +1880,7 @@ unsafe fn handle_command(id: i32) {
             return;
         }
         ID_ACCOUNT_QUERY => {
-            show_account_query_dialog();
+            show_staff_search_panel();
             return;
         }
         ID_ACCOUNT_DIALOG_CLOSE => {
@@ -2086,30 +2086,6 @@ unsafe fn update_feature_toggle_text(id: i32, enabled: bool) {
         );
         InvalidateRect(control, null(), 1);
     }
-}
-
-unsafe fn show_account_query_dialog() {
-    if APP.account_popup == 0 {
-        return;
-    }
-    let width = 350;
-    let height = 456;
-    let screen_w = GetSystemMetrics(SM_CXSCREEN);
-    let screen_h = GetSystemMetrics(SM_CYSCREEN);
-    SetWindowPos(
-        APP.account_popup,
-        HWND_TOP,
-        ((screen_w - width) / 2).max(0),
-        ((screen_h - height) / 2).max(0),
-        width,
-        height,
-        0,
-    );
-    ShowWindow(APP.account_popup, 5);
-    BringWindowToTop(APP.account_popup);
-    SetForegroundWindow(APP.account_popup);
-    SetFocus(APP.account_popup);
-    set_status("已打开账号查询。");
 }
 
 unsafe fn reminder_enabled() -> bool {
