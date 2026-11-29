@@ -31,12 +31,14 @@ pub unsafe fn create_controls(hwnd: Hwnd) {
     APP.theme_toggle = button(hwnd, ID_THEME_TOGGLE, "日间 / 夜间", 290, 16, 34, 34);
     APP.cleanup_button = button(hwnd, ID_CLEANUP_RUNNING_APPS, "清理程序", 248, 810, 34, 30);
     APP.settings_button = button(hwnd, ID_SETTINGS_OPEN_MAIN, "设置", 290, 810, 34, 30);
-    APP.tab_templates = tab_button(hwnd, ID_TAB_TEMPLATES, "病程模板", 18, 64, 149, 34, true);
-    APP.tab_shortcuts = tab_button(hwnd, ID_TAB_SHORTCUTS, "快捷键", 175, 64, 149, 34, false);
+    APP.tab_templates = tab_button(hwnd, ID_TAB_TEMPLATES, "病程模板", 18, 64, 98, 34, true);
+    APP.tab_shortcuts = tab_button(hwnd, ID_TAB_SHORTCUTS, "快捷键", 121, 64, 98, 34, false);
+    APP.tab_info = tab_button(hwnd, ID_TAB_INFO, "信息查询", 224, 64, 98, 34, false);
     APP.tab_api = 0;
     APP.divider = label(hwnd, "", 20, 101, 270, 18, false);
 
     ui::main_controls(hwnd);
+    ui::info_controls(hwnd);
 
     register_api_control(note_label(hwnd, "患者", 24, 122, 42, 18));
     APP.api_patient = edit_box(hwnd, ID_API_PATIENT, 68, 116, 150, 28);

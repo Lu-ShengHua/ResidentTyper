@@ -264,13 +264,20 @@ pub unsafe fn draw_owner_button(draw: *const DrawItemStruct) {
     let dark = DARK_THEME.load(Ordering::SeqCst);
     let pressed = item.item_state & ODS_SELECTED != 0;
     let focused = item.item_state & ODS_FOCUS != 0;
-    let is_tab = id == ID_TAB_TEMPLATES || id == ID_TAB_SHORTCUTS || id == ID_TAB_API;
+    let is_tab = id == ID_TAB_TEMPLATES
+        || id == ID_TAB_SHORTCUTS
+        || id == ID_TAB_INFO
+        || id == ID_TAB_API;
     let checked = if is_checkbox_id(id) {
         checkbox_checked(id)
     } else if id == ID_TAB_TEMPLATES {
         TEMPLATE_PAGE_VISIBLE.load(Ordering::SeqCst)
     } else if id == ID_TAB_SHORTCUTS {
-        !TEMPLATE_PAGE_VISIBLE.load(Ordering::SeqCst) && !API_PAGE_VISIBLE.load(Ordering::SeqCst)
+        !TEMPLATE_PAGE_VISIBLE.load(Ordering::SeqCst)
+            && !INFO_PAGE_VISIBLE.load(Ordering::SeqCst)
+            && !API_PAGE_VISIBLE.load(Ordering::SeqCst)
+    } else if id == ID_TAB_INFO {
+        INFO_PAGE_VISIBLE.load(Ordering::SeqCst)
     } else if id == ID_TAB_API {
         API_PAGE_VISIBLE.load(Ordering::SeqCst)
     } else if id == ID_SETTINGS_API_MODE {

@@ -139,6 +139,7 @@ const ID_SKIP_REMINDER: i32 = 203;
 const ID_VERSION: i32 = 204;
 const ID_TAB_TEMPLATES: i32 = 210;
 const ID_TAB_SHORTCUTS: i32 = 211;
+const ID_TAB_INFO: i32 = 215;
 const ID_TAB_API: i32 = 214;
 const ID_THEME_TOGGLE: i32 = 212;
 const ID_DOCK_TOGGLE: i32 = 213;
@@ -346,6 +347,7 @@ static DISEASE_DROPDOWN_OPEN: AtomicBool = AtomicBool::new(false);
 static SUPERIOR_PANEL_OPEN: AtomicBool = AtomicBool::new(false);
 static SUPERIOR_TARGET: AtomicI32 = AtomicI32::new(0);
 static TEMPLATE_PAGE_VISIBLE: AtomicBool = AtomicBool::new(true);
+static INFO_PAGE_VISIBLE: AtomicBool = AtomicBool::new(false);
 static API_PAGE_VISIBLE: AtomicBool = AtomicBool::new(false);
 static CHECKBOX_STATES: AtomicU32 = AtomicU32::new(0);
 static DARK_THEME: AtomicBool = AtomicBool::new(false);
@@ -394,10 +396,13 @@ static mut TEMPLATE_CONTROLS: [Hwnd; 64] = [0; 64];
 static mut TEMPLATE_CONTROL_COUNT: usize = 0;
 static mut SHORTCUT_CONTROLS: [Hwnd; 32] = [0; 32];
 static mut SHORTCUT_CONTROL_COUNT: usize = 0;
+static mut INFO_CONTROLS: [Hwnd; 24] = [0; 24];
+static mut INFO_CONTROL_COUNT: usize = 0;
 static mut API_CONTROLS: [Hwnd; 32] = [0; 32];
 static mut API_CONTROL_COUNT: usize = 0;
 const TEMPLATE_CONTROL_LIMIT: usize = 64;
 const SHORTCUT_CONTROL_LIMIT: usize = 32;
+const INFO_CONTROL_LIMIT: usize = 24;
 const API_CONTROL_LIMIT: usize = 32;
 static mut APP: AppState = AppState {
     hwnd: 0,
@@ -408,6 +413,7 @@ static mut APP: AppState = AppState {
     version: 0,
     tab_templates: 0,
     tab_shortcuts: 0,
+    tab_info: 0,
     tab_api: 0,
     settings_button: 0,
     cleanup_button: 0,
@@ -529,6 +535,7 @@ pub struct AppState {
     version: Hwnd,
     tab_templates: Hwnd,
     tab_shortcuts: Hwnd,
+    tab_info: Hwnd,
     tab_api: Hwnd,
     settings_button: Hwnd,
     cleanup_button: Hwnd,
@@ -1704,6 +1711,11 @@ unsafe fn handle_command(id: i32) {
         ID_TAB_SHORTCUTS => {
             show_template_page(false);
             set_status("快捷操作已就绪。");
+            return;
+        }
+        ID_TAB_INFO => {
+            show_info_page();
+            set_status("信息查询已就绪。");
             return;
         }
         ID_TAB_API => {

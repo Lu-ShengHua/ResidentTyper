@@ -466,6 +466,7 @@ pub unsafe fn set_main_controls_visible(visible: bool) {
         APP.version,
         APP.tab_templates,
         APP.tab_shortcuts,
+        APP.tab_info,
         APP.tab_api,
         APP.settings_button,
         APP.cleanup_button,
@@ -494,8 +495,21 @@ pub unsafe fn set_main_controls_visible(visible: bool) {
                 SHORTCUT_CONTROLS[i],
                 if visible
                     && !TEMPLATE_PAGE_VISIBLE.load(Ordering::SeqCst)
+                    && !INFO_PAGE_VISIBLE.load(Ordering::SeqCst)
                     && !API_PAGE_VISIBLE.load(Ordering::SeqCst)
                 {
+                    SW_SHOW
+                } else {
+                    SW_HIDE
+                },
+            );
+        }
+    }
+    for i in 0..INFO_CONTROL_COUNT {
+        if INFO_CONTROLS[i] != 0 {
+            ShowWindow(
+                INFO_CONTROLS[i],
+                if visible && INFO_PAGE_VISIBLE.load(Ordering::SeqCst) && !API_PAGE_VISIBLE.load(Ordering::SeqCst) {
                     SW_SHOW
                 } else {
                     SW_HIDE

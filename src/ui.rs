@@ -544,6 +544,7 @@ pub fn button_icon(id: i32) -> Option<Icon> {
     Some(match id {
         ID_TAB_TEMPLATES | ID_FIRST_COURSE | ID_POST_FIRST | ID_DISCHARGE_RECORD => Icon::Document,
         ID_TAB_SHORTCUTS | ID_SHORTCUT_VT => Icon::Play,
+        ID_TAB_INFO => Icon::People,
         ID_SENIOR_FIRST | ID_POST_SENIOR_FIRST => Icon::Visit,
         ID_PREOP_SUMMARY | ID_CLIPBOARD_AUTO => Icon::Clipboard,
         ID_SCREENSHOT_HOTKEY => Icon::Screenshot,
@@ -554,7 +555,7 @@ pub fn button_icon(id: i32) -> Option<Icon> {
         ID_SHORTCUT_MEDICAL_LAUNCH => Icon::Hospital,
         ID_SHORTCUT_ORDER_LAUNCH | ID_SHORTCUT_SAVE_ORDER => Icon::Orders,
         ID_SHORTCUT_REMOTE_SIGN => Icon::Sign,
-        ID_ACCOUNT_QUERY => Icon::People,
+        ID_ACCOUNT_QUERY | ID_SEARCH_PANEL => Icon::People,
         ID_NURSING_LAUNCH => Icon::Nursing,
         ID_SHORTCUT_CLINICAL_CONTINUE => Icon::Repeat,
         ID_DOCK_TOGGLE => Icon::Magnet,
@@ -842,6 +843,44 @@ pub unsafe fn tooltip(owner: Hwnd, control: Hwnd, text: &str) {
     SendMessageW(tip, 0x0418, 0, 280);
 }
 
+pub unsafe fn info_controls(hwnd: Hwnd) {
+    register_info_control(note_label(hwnd, "数据查询", 20, 140, 180, 20));
+    register_info_control(button(
+        hwnd,
+        ID_ACCOUNT_QUERY,
+        "账号查询\n姓名 / 工号 · 全院人员",
+        18,
+        170,
+        306,
+        64,
+    ));
+    register_info_control(button(
+        hwnd,
+        ID_SEARCH_PANEL,
+        "检验查询\n项目明细 · 检验室 / 模板",
+        18,
+        246,
+        306,
+        64,
+    ));
+    register_info_control(note_label(
+        hwnd,
+        "点击后从主界面左侧展开查询面板，输入即查。",
+        20,
+        330,
+        306,
+        20,
+    ));
+    register_info_control(note_label(
+        hwnd,
+        "面板收起后主界面恢复原状。",
+        20,
+        356,
+        306,
+        20,
+    ));
+}
+
 pub unsafe fn main_controls(hwnd: Hwnd) {
     for (id, text, x, y, w) in [
         (ID_FIRST_COURSE, "首次病程", 18, 156, 149),
@@ -973,9 +1012,7 @@ pub unsafe fn main_controls(hwnd: Hwnd) {
         (ID_SHORTCUT_MEDICAL_LAUNCH, "病历系统", 18, 448, 149),
         (ID_SHORTCUT_ORDER_LAUNCH, "医嘱系统", 175, 448, 149),
         (ID_SHORTCUT_REMOTE_SIGN, "服务端一键签名", 18, 494, 306),
-        (ID_ACCOUNT_QUERY, "账号查询", 18, 640, 98),
-        (ID_SEARCH_PANEL, "检验查询", 121, 640, 98),
-        (ID_NURSING_LAUNCH, "远卓护理", 224, 640, 98),
+        (ID_NURSING_LAUNCH, "远卓护理", 18, 640, 149),
     ] {
         register_shortcut_control(button(hwnd, id, text, x, y, w, 38));
     }

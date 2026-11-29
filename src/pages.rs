@@ -251,6 +251,13 @@ pub unsafe fn register_shortcut_control(hwnd: Hwnd) {
     }
 }
 
+pub unsafe fn register_info_control(hwnd: Hwnd) {
+    if INFO_CONTROL_COUNT < INFO_CONTROL_LIMIT {
+        INFO_CONTROLS[INFO_CONTROL_COUNT] = hwnd;
+        INFO_CONTROL_COUNT += 1;
+    }
+}
+
 pub unsafe fn register_api_control(hwnd: Hwnd) {
     if API_CONTROL_COUNT < API_CONTROL_LIMIT {
         API_CONTROLS[API_CONTROL_COUNT] = hwnd;
@@ -315,9 +322,11 @@ pub unsafe fn writeback_api_doc(index: usize) {
 pub unsafe fn show_template_page(show_templates: bool) {
     resize_main_window_for_page(DEFAULT_WINDOW_W, DEFAULT_WINDOW_H);
     API_PAGE_VISIBLE.store(false, Ordering::SeqCst);
+    INFO_PAGE_VISIBLE.store(false, Ordering::SeqCst);
     TEMPLATE_PAGE_VISIBLE.store(show_templates, Ordering::SeqCst);
     ShowWindow(APP.tab_templates, 5);
     ShowWindow(APP.tab_shortcuts, 5);
+    ShowWindow(APP.tab_info, 5);
     ShowWindow(APP.tab_api, 0);
     ShowWindow(APP.divider, 5);
     SendMessageW(
@@ -332,14 +341,55 @@ pub unsafe fn show_template_page(show_templates: bool) {
         if show_templates { 0 } else { 1 },
         0,
     );
+    SendMessageW(APP.tab_info, BM_SETCHECK, 0, 0);
     InvalidateRect(APP.tab_templates, null(), 1);
     InvalidateRect(APP.tab_shortcuts, null(), 1);
+    InvalidateRect(APP.tab_info, null(), 1);
     InvalidateRect(APP.tab_api, null(), 1);
     for i in 0..TEMPLATE_CONTROL_COUNT {
         ShowWindow(TEMPLATE_CONTROLS[i], if show_templates { 5 } else { 0 });
     }
     for i in 0..SHORTCUT_CONTROL_COUNT {
         ShowWindow(SHORTCUT_CONTROLS[i], if show_templates { 0 } else { 5 });
+    }
+    for i in 0..INFO_CONTROL_COUNT {
+        ShowWindow(INFO_CONTROLS[i], 0);
+    }
+    for i in 0..API_CONTROL_COUNT {
+        ShowWindow(API_CONTROLS[i], 0);
+    }
+    DISEASE_DROPDOWN_OPEN.store(false, Ordering::SeqCst);
+    SUPERIOR_PANEL_OPEN.store(false, Ordering::SeqCst);
+    show_disease_dropdown(false);
+    show_superior_panel(false);
+}
+
+pub unsafe fn show_info_page() {
+    resize_main_window_for_page(DEFAULT_WINDOW_W, DEFAULT_WINDOW_H);
+    API_PAGE_VISIBLE.store(false, Ordering::SeqCst);
+    TEMPLATE_PAGE_VISIBLE.store(false, Ordering::SeqCst);
+    INFO_PAGE_VISIBLE.store(true, Ordering::SeqCst);
+    ShowWindow(APP.tab_templates, 5);
+    ShowWindow(APP.tab_shortcuts, 5);
+    ShowWindow(APP.tab_info, 5);
+    ShowWindow(APP.tab_api, 0);
+    ShowWindow(APP.divider, 5);
+    SendMessageW(APP.tab_templates, BM_SETCHECK, 0, 0);
+    SendMessageW(APP.tab_shortcuts, BM_SETCHECK, 0, 0);
+    SendMessageW(APP.tab_info, BM_SETCHECK, 1, 0);
+    SendMessageW(APP.tab_api, BM_SETCHECK, 0, 0);
+    InvalidateRect(APP.tab_templates, null(), 1);
+    InvalidateRect(APP.tab_shortcuts, null(), 1);
+    InvalidateRect(APP.tab_info, null(), 1);
+    InvalidateRect(APP.tab_api, null(), 1);
+    for i in 0..TEMPLATE_CONTROL_COUNT {
+        ShowWindow(TEMPLATE_CONTROLS[i], 0);
+    }
+    for i in 0..SHORTCUT_CONTROL_COUNT {
+        ShowWindow(SHORTCUT_CONTROLS[i], 0);
+    }
+    for i in 0..INFO_CONTROL_COUNT {
+        ShowWindow(INFO_CONTROLS[i], 5);
     }
     for i in 0..API_CONTROL_COUNT {
         ShowWindow(API_CONTROLS[i], 0);
@@ -354,8 +404,10 @@ pub unsafe fn show_api_page() {
     resize_main_window_for_page(API_WINDOW_W, API_WINDOW_H);
     API_PAGE_VISIBLE.store(true, Ordering::SeqCst);
     TEMPLATE_PAGE_VISIBLE.store(false, Ordering::SeqCst);
+    INFO_PAGE_VISIBLE.store(false, Ordering::SeqCst);
     ShowWindow(APP.tab_templates, 0);
     ShowWindow(APP.tab_shortcuts, 0);
+    ShowWindow(APP.tab_info, 0);
     ShowWindow(APP.tab_api, 0);
     ShowWindow(APP.divider, 0);
     DISEASE_DROPDOWN_OPEN.store(false, Ordering::SeqCst);
@@ -364,15 +416,20 @@ pub unsafe fn show_api_page() {
     show_superior_panel(false);
     SendMessageW(APP.tab_templates, BM_SETCHECK, 0, 0);
     SendMessageW(APP.tab_shortcuts, BM_SETCHECK, 0, 0);
+    SendMessageW(APP.tab_info, BM_SETCHECK, 0, 0);
     SendMessageW(APP.tab_api, BM_SETCHECK, 1, 0);
     InvalidateRect(APP.tab_templates, null(), 1);
     InvalidateRect(APP.tab_shortcuts, null(), 1);
+    InvalidateRect(APP.tab_info, null(), 1);
     InvalidateRect(APP.tab_api, null(), 1);
     for i in 0..TEMPLATE_CONTROL_COUNT {
         ShowWindow(TEMPLATE_CONTROLS[i], 0);
     }
     for i in 0..SHORTCUT_CONTROL_COUNT {
         ShowWindow(SHORTCUT_CONTROLS[i], 0);
+    }
+    for i in 0..INFO_CONTROL_COUNT {
+        ShowWindow(INFO_CONTROLS[i], 0);
     }
     for i in 0..API_CONTROL_COUNT {
         ShowWindow(API_CONTROLS[i], 5);
