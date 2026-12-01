@@ -469,4 +469,4 @@ v1.3.42 - 2026-09-04
 [Windows 10/11 安装包] 2026-12-01
 - 新增 `installer/ResidentTyper-Win10-11.iss` 与 `build_installer_win10.ps1`，直接使用 `target/release/resident_typer_demo.exe` 构建当前版本，避免误用旧的 target_v156_msvc 产物。
 - 安装包按当前用户安装到 `%LOCALAPPDATA%\Programs\ResidentTyper`，不需要管理员权限；升级保留用户修改过的 `可修改文本` 与 `scripts`。
-- 输出 `release/ResidentTyper-v1.5.6-Windows10-11-x64-Setup.exe`，大小 2,502,327 字节，SHA256 `A2640223FC6A616BC885353A2B6E6806FDE3BCA2C9E8DB5B4CF35EF4CBF88384`。
+- 输出 `release/ResidentTyper-v1.5.6-Windows10-11-x64-Setup.exe`，同目录生成 `.sha256.txt` 校验文件。
