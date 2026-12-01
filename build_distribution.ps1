@@ -6,7 +6,7 @@ try {
     foreach ($variant in @('windows','Windows7')) {
         $isWin7 = $variant -eq 'Windows7'
         $toolchain = if ($isWin7) { '1.77.2-x86_64-pc-windows-msvc' } else { 'stable-x86_64-pc-windows-msvc' }
-        $target = if ($isWin7) { 'target_win7_msvc' } else { 'target_v156_msvc' }
+        $target = if ($isWin7) { 'target_win7_msvc' } else { 'target' }
         $buildArgs = @("+$toolchain", 'build', '--offline', '--locked', '--release', '--target-dir', $target)
         if ($isWin7) { $buildArgs += @('--target','x86_64-pc-windows-msvc') }
         & cargo @buildArgs
@@ -23,7 +23,7 @@ try {
         & $iscc /Q $installer
         if ($LASTEXITCODE -ne 0) { throw "Installer failed: $variant" }
     }
-    Copy-Item -LiteralPath target_v156_msvc/release/resident_typer_demo.exe -Destination resident_typer_demo.exe -Force
+    Copy-Item -LiteralPath target/release/resident_typer_demo.exe -Destination resident_typer_demo.exe -Force
     Get-ChildItem release -Filter '*v1.5.6*.exe' | ForEach-Object {
         $checksum = (Get-FileHash -LiteralPath $_.FullName).Hash
         "$checksum  $($_.Name)" | Set-Content -LiteralPath ($_.FullName + '.sha256.txt') -Encoding ascii

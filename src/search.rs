@@ -13,6 +13,19 @@ extern "system" {
     fn DefSubclassProc(hwnd: Hwnd, msg: u32, w: Wparam, l: Lparam) -> Lresult;
 }
 
+#[link(name = "kernel32")]
+extern "system" {
+    fn CompareStringW(
+        locale: u32,
+        flags: u32,
+        string1: *const u16,
+        count1: i32,
+        string2: *const u16,
+        count2: i32,
+    ) -> i32;
+}
+
+const LOCALE_USER_DEFAULT: u32 = 0x0400;
 const LAB_SEARCH_WINDOW_CLASS: &str = "ResidentTyperLabSearchWindow";
 const STAFF_SEARCH_WINDOW_CLASS: &str = "ResidentTyperStaffSearchWindow";
 const PHONE_SEARCH_WINDOW_CLASS: &str = "ResidentTyperPhoneSearchWindow";
@@ -67,16 +80,19 @@ pub struct StaffEntry {
     pub name: String,
     pub department: String,
     pub search_key: String,
+    pub sort_key: String,
 }
 
 impl StaffEntry {
     fn new(code: String, name: String, department: String) -> Self {
         let search_key = format!("{} {}", code, name).to_lowercase();
+        let sort_key = name.to_lowercase();
         StaffEntry {
             code,
             name,
             department,
             search_key,
+            sort_key,
         }
     }
 }
@@ -115,6 +131,7 @@ pub struct IndexEntry {
     pub category1: String,
     pub category2: String,
     pub search_key: String,
+    pub sort_key: String,
 }
 
 impl IndexEntry {
@@ -132,6 +149,7 @@ impl IndexEntry {
             project, code, pinyin, department, template, category1, category2
         )
         .to_lowercase();
+        let sort_key = format!("{} {}", pinyin, project).to_lowercase();
         IndexEntry {
             project,
             code,
@@ -141,6 +159,7 @@ impl IndexEntry {
             category1,
             category2,
             search_key,
+            sort_key,
         }
     }
 }
@@ -294,7 +313,12 @@ fn parse_staff_csv(content: &str) -> Vec<StaffEntry> {
         if code.is_empty() && name.is_empty() {
             continue;
         }
-        entries.push(StaffEntry::new(code, name, department));
+        let pinyin = fields.get(10).cloned().unwrap_or_default();
+        let mut entry = StaffEntry::new(code, name, department);
+        if !pinyin.trim().is_empty() {
+            entry.sort_key = pinyin.to_lowercase();
+        }
+        entries.push(entry);
     }
     entries
 }
@@ -412,6 +436,49 @@ pub fn search_entries<'a>(entries: &'a [IndexEntry], query: &str) -> Vec<&'a Ind
         .iter()
         .filter(|entry| keywords.iter().all(|word| entry.search_key.contains(word)))
         .collect()
+}
+
+fn compare_text(a: &str, b: &str) -> std::cmp::Ordering {
+    let wide_a = wide(a);
+    let wide_b = wide(b);
+    let result = unsafe {
+        CompareStringW(
+            LOCALE_USER_DEFAULT,
+            0,
+            wide_a.as_ptr(),
+            -1,
+            wide_b.as_ptr(),
+            -1,
+        )
+    };
+    match result {
+        1 => std::cmp::Ordering::Less,
+        3 => std::cmp::Ordering::Greater,
+        _ => a.cmp(b),
+    }
+}
+
+fn sort_staff_matches(matches: &mut Vec<&StaffEntry>) {
+    matches.sort_by(|a, b| {
+        a.sort_key
+            .cmp(&b.sort_key)
+            .then_with(|| compare_text(&a.name, &b.name))
+            .then_with(|| a.code.cmp(&b.code))
+    });
+}
+
+fn sort_index_matches(matches: &mut Vec<&IndexEntry>) {
+    matches.sort_by(|a, b| {
+        a.sort_key
+            .cmp(&b.sort_key)
+            .then_with(|| compare_text(&a.project, &b.project))
+    });
+}
+
+fn sort_phone_matches(matches: &mut Vec<&PhoneEntry>) {
+    matches.sort_by(|a, b| {
+        compare_text(&a.name, &b.name).then_with(|| compare_text(&a.category, &b.category))
+    });
 }
 
 unsafe fn read_edit_text(hwnd: Hwnd) -> String {
@@ -601,6 +668,9 @@ unsafe fn show_panel(kind: i32) {
     if ui.input != 0 {
         SetFocus(ui.input);
     }
+    KillTimer(ui.hwnd, ID_SEARCH_DEBOUNCE as usize);
+    // Empty query intentionally shows the full sorted directory.
+    run_search(kind, false);
     set_toggle_active(entry_id_for(kind), true);
 }
 
@@ -655,12 +725,8 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
         return;
     }
     let query = read_edit_text(ui.input);
-    if query.trim().is_empty() {
-        SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
-        set_panel_status(kind);
-        InvalidateRect(ui.list, null(), 1);
-        return;
-    }
+    let show_all = query.trim().is_empty();
+    let query = query.trim().to_string();
 
     // Build all rows before touching the list control; keep the list frozen
     // while clearing and refilling so hundreds of rows do not repaint one by one.
@@ -674,7 +740,12 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
                 return;
             }
         };
-        let matches = search_staff(&entries, &query);
+        let mut matches: Vec<&StaffEntry> = if show_all {
+            entries.iter().collect()
+        } else {
+            search_staff(&entries, &query)
+        };
+        sort_staff_matches(&mut matches);
         if matches.is_empty() {
             SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
             set_label_text(ui.status, "未找到人员");
@@ -699,7 +770,12 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
                 return;
             }
         };
-        let matches = search_phone(&entries, &query);
+        let mut matches: Vec<&PhoneEntry> = if show_all {
+            entries.iter().collect()
+        } else {
+            search_phone(&entries, &query)
+        };
+        sort_phone_matches(&mut matches);
         if matches.is_empty() {
             SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
             set_label_text(ui.status, "未找到电话");
@@ -724,7 +800,12 @@ unsafe fn run_search(kind: i32, force_reload: bool) {
                 return;
             }
         };
-        let matches = search_entries(&entries, &query);
+        let mut matches: Vec<&IndexEntry> = if show_all {
+            entries.iter().collect()
+        } else {
+            search_entries(&entries, &query)
+        };
+        sort_index_matches(&mut matches);
         if matches.is_empty() {
             SendMessageW(ui.list, LB_RESETCONTENT, 0, 0);
             set_label_text(ui.status, "未找到项目");
@@ -961,6 +1042,7 @@ unsafe fn search_panel_proc(
                 ID_SEARCH_CLEAR => {
                     KillTimer(hwnd, ID_SEARCH_DEBOUNCE as usize);
                     SetWindowTextW(ui.input, wide("").as_ptr());
+                    KillTimer(hwnd, ID_SEARCH_DEBOUNCE as usize);
                     run_search(kind, false);
                     SetFocus(ui.input);
                 }
@@ -1207,6 +1289,15 @@ mod tests {
     fn one_keyword_can_return_multiple_entries() {
         let entries = sample();
         assert_eq!(search_entries(&entries, "CCU").len(), 2);
+    }
+
+    #[test]
+    fn index_matches_sort_by_pinyin() {
+        let entries = sample();
+        let mut found: Vec<&IndexEntry> = entries.iter().collect();
+        sort_index_matches(&mut found);
+        let pinyin: Vec<&str> = found.iter().map(|entry| entry.pinyin.as_str()).collect();
+        assert_eq!(pinyin, vec!["BXNSTBNP", "QXJGDBIC", "RSLACDCC"]);
     }
 
     #[test]

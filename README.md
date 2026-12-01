@@ -2,7 +2,7 @@
 
 这是一个 Rust + Win32 的最小依赖工具，用于在 Windows 内网环境中通过模拟键盘输入病例模板。窗口会始终置顶，方便在病例系统旁边点击。
 
-当前版本：`v1.5.6`（2026-10-14）
+当前版本：`v1.5.6`（2026-12-01）
 
 本目录是项目和免安装程序的实际更新目录：`C:\Users\卢盛华\Desktop\DeskShare\互通\resident_typer`（远程端映射为 `Z:\互通\resident_typer`）。更新根目录 exe，保留 `settings.txt` 和 `可修改文本` 中已有内容；旧版程序保存在 `版本存档`。
 
@@ -25,6 +25,18 @@ release\ResidentTyper-v1.5.6-Windows7-x64-Setup.exe
 
 ```powershell
 .\build_win7_installer.ps1
+```
+
+Windows 10 / 11 64 位系统可使用：
+
+```text
+release\ResidentTyper-v1.5.6-Windows10-11-x64-Setup.exe
+```
+
+安装到当前用户的 `%LOCALAPPDATA%\Programs\ResidentTyper`，默认不需要管理员权限；升级时保留已修改的 `可修改文本` 和 `scripts`。重新构建命令：
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\build_installer_win10.ps1
 ```
 
 ## 运行和调试
@@ -101,6 +113,8 @@ target\release\resident_typer_demo.exe
 「病程模板」「快捷键」「信息查询」三个页签并列。「账号查询」「检验查询」「院内电话」已统一放入「信息查询」页，快捷键页只保留快捷操作与系统启动入口。
 
 三个入口按钮都是**开关式按钮**：点击后按钮出现蓝色强调背景并展开左侧面板；再点一次关闭面板、强调消失。通过面板右上角的 `×` 或 `Esc` 关闭时同样会清除强调。该逻辑由 `TOGGLE_ACTIVE_ID` 与 `is_toggle_button_id()` 统一提供，后续扩展类按钮只需登记 ID 即可复用。三个面板互斥，打开一个会自动收起另外两个。
+
+打开面板且输入框为空时，列表会先按字母顺序显示全部数据（最多显示前 500 条）；输入关键字后刷新为过滤结果，清空后恢复全量排序列表。
 
 页签宽度已从 98px 调整为 108px，「病程模板」「信息查询」不再被截断。
 

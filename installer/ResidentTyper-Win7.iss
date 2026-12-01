@@ -13,7 +13,7 @@ DefaultGroupName={#MyAppName}
 DisableProgramGroupPage=yes
 OutputDir=..\release
 #ifdef BuildWin10
-OutputBaseFilename=ResidentTyper-v{#MyAppVersion}-Windows10-x64-Setup
+OutputBaseFilename=ResidentTyper-v{#MyAppVersion}-Windows10-11-x64-Setup
 #else
 OutputBaseFilename=ResidentTyper-v{#MyAppVersion}-Windows7-x64-Setup
 #endif
@@ -41,7 +41,7 @@ Name: "chinesesimplified"; MessagesFile: ".\ChineseSimplified.isl"
 
 [Files]
 #ifdef BuildWin10
-Source: "..\target_v156_msvc\release\resident_typer_demo.exe"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\target\release\resident_typer_demo.exe"; DestDir: "{app}"; Flags: ignoreversion
 #else
 Source: "..\target_win7_msvc\x86_64-pc-windows-msvc\release\resident_typer_demo.exe"; DestDir: "{app}"; Flags: ignoreversion
 #endif

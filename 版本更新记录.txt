@@ -460,3 +460,13 @@ v1.3.42 - 2026-09-04
 - 新增 `PhoneEntry`、`PHONE_CACHE`、`get_phone_entries()`、`search_phone()`、`PHONE_UI`、电话面板窗口类与 `phone_search_window_proc`，复用苹果风格面板和开关按钮机制。
 - 修复分页栏文字被遮挡：「病程模板」「快捷键」「信息查询」宽度由 98px 调整为 108px，x 坐标改为 18/130/242，并加宽页签下方分隔线。
 - 33 项测试全部通过（新增电话检索与内置电话数据测试）；release 构建成功，主 exe 已直接覆盖（1,739,776 字节，MD5 0c0898e0039e17b8c2b4f3c10737f49f）。
+
+[查询框初始全量排序] 2026-12-01
+- 打开查询面板且输入框为空时，先按字母顺序显示全部数据（最多前 500 条）；输入后刷新为过滤结果，清空后恢复全量排序列表。
+- `IndexEntry` 增加 sort_key（拼音码+项目名），人员条目优先使用名单中的拼音码，电话条目用 CompareStringW 按系统中文排序。
+- 新增 sort_index_matches / sort_staff_matches / sort_phone_matches；新增拼音排序测试，测试总数 34 项全部通过。
+
+[Windows 10/11 安装包] 2026-12-01
+- 新增 `installer/ResidentTyper-Win10-11.iss` 与 `build_installer_win10.ps1`，直接使用 `target/release/resident_typer_demo.exe` 构建当前版本，避免误用旧的 target_v156_msvc 产物。
+- 安装包按当前用户安装到 `%LOCALAPPDATA%\Programs\ResidentTyper`，不需要管理员权限；升级保留用户修改过的 `可修改文本` 与 `scripts`。
+- 输出 `release/ResidentTyper-v1.5.6-Windows10-11-x64-Setup.exe`，大小 2,502,327 字节，SHA256 `A2640223FC6A616BC885353A2B6E6806FDE3BCA2C9E8DB5B4CF35EF4CBF88384`。
